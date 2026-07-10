@@ -30,6 +30,19 @@
       "--ho"
     ]
   },
+  "operand_verbs": [
+    "aux-list",
+    "filter",
+    "grep",
+    "group-by",
+    "label",
+    "put",
+    "rename",
+    "sec2gmt",
+    "sec2gmtdate",
+    "seqgen",
+    "tee"
+  ],
   "global_flags": {
     "--allow-ragged-csv-input": 0,
     "--allow-ragged-tsv-input": 0,
@@ -72,7 +85,7 @@
     "--fail-color": 1,
     "--fflush": 0,
     "--files": 1,
-    "--fixed": 0,
+    "--fixed": 1,
     "--flatsep": 1,
     "--from": 1,
     "--fs": 1,
@@ -336,18 +349,20 @@
     "-x": 0
   },
   "verb_flags": {
+    "altkv": {},
+    "aux-list": {},
     "bar": {
       "--auto": 0,
-      "--hi": 0,
-      "--lo": 0,
+      "--hi": 1,
+      "--lo": 1,
       "-b": 1,
       "-c": 1,
       "-f": 1,
-      "-w": 0,
+      "-w": 1,
       "-x": 1
     },
     "bootstrap": {
-      "-n": 0
+      "-n": 1
     },
     "case": {
       "-f": 1,
@@ -365,6 +380,7 @@
       "-g": 1,
       "-n": 0
     },
+    "check": {},
     "clean-whitespace": {
       "--keys-only": 0,
       "--values-only": 0,
@@ -399,11 +415,11 @@
       "-b": 0,
       "-e": 0,
       "-g": 1,
-      "-n": 0
+      "-n": 1
     },
     "describe": {
-      "--max-values": 0,
-      "-n": 0
+      "--max-values": 1,
+      "-n": 1
     },
     "fill-down": {
       "--all": 0,
@@ -451,13 +467,15 @@
     },
     "gap": {
       "-g": 1,
-      "-n": 0
+      "-n": 1
     },
     "grep": {
       "-a": 0,
       "-i": 0,
       "-v": 0
     },
+    "group-by": {},
+    "group-like": {},
     "gsub": {
       "-a": 0,
       "-f": 1,
@@ -473,16 +491,16 @@
     },
     "head": {
       "-g": 1,
-      "-n": 0
+      "-n": 1
     },
     "hex": {
       "-r": 0
     },
     "histogram": {
       "--auto": 0,
-      "--hi": 0,
-      "--lo": 0,
-      "--nbins": 0,
+      "--hi": 1,
+      "--lo": 1,
+      "--nbins": 1,
       "-f": 1,
       "-o": 1
     },
@@ -522,10 +540,12 @@
       "--no-jvstack": 0,
       "-f": 1
     },
+    "label": {},
+    "latin1-to-utf8": {},
     "least-frequent": {
       "-b": 0,
       "-f": 1,
-      "-n": 0,
+      "-n": 1,
       "-o": 1
     },
     "lecat": {
@@ -545,7 +565,7 @@
     "most-frequent": {
       "-b": 0,
       "-f": 1,
-      "-n": 0,
+      "-n": 1,
       "-o": 1
     },
     "nest": {
@@ -562,6 +582,7 @@
       "-f": 1,
       "-r": 1
     },
+    "nothing": {},
     "put": {
       "--explain": 0,
       "-D": 0,
@@ -580,6 +601,8 @@
       "-w": 0,
       "-x": 0
     },
+    "regularize": {},
+    "remove-empty-columns": {},
     "rename": {
       "-g": 0,
       "-r": 0
@@ -593,7 +616,7 @@
     },
     "repeat": {
       "-f": 1,
-      "-n": 0
+      "-n": 1
     },
     "reshape": {
       "-i": 1,
@@ -603,7 +626,7 @@
     },
     "sample": {
       "-g": 1,
-      "-k": 0
+      "-k": 1
     },
     "sec2gmt": {
       "--micros": 0,
@@ -619,15 +642,18 @@
       "-8": 0,
       "-9": 0
     },
+    "sec2gmtdate": {},
     "seqgen": {
       "--start": 1,
       "--step": 1,
       "--stop": 1,
       "-f": 1
     },
+    "shuffle": {},
+    "skip-trivial-records": {},
     "sort": {
       "-b": 0,
-      "-c": 0,
+      "-c": 1,
       "-cr": 0,
       "-f": 1,
       "-n": 1,
@@ -655,8 +681,8 @@
       "-e": 0,
       "-g": 1,
       "-j": 1,
-      "-m": 0,
-      "-n": 0,
+      "-m": 1,
+      "-n": 1,
       "-v": 0
     },
     "ssub": {
@@ -711,9 +737,10 @@
       "-d": 0,
       "-s": 0
     },
+    "tac": {},
     "tail": {
       "-g": 1,
-      "-n": 0
+      "-n": 1
     },
     "tee": {
       "-a": 0,
@@ -740,13 +767,14 @@
       "-a": 0,
       "-f": 1,
       "-g": 1,
-      "-n": 0,
+      "-n": 1,
       "-o": 1
     },
     "unflatten": {
       "-f": 1,
       "-s": 1
     },
+    "unhex": {},
     "uniq": {
       "-a": 0,
       "-c": 0,
@@ -764,6 +792,7 @@
     "unsparsify": {
       "--fill-with": 1,
       "-f": 1
-    }
+    },
+    "utf8-to-latin1": {}
   }
 }

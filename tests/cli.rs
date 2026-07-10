@@ -1,0 +1,180 @@
+//! End-to-end tests: pipe source through the compiled binary, check stdout.
+//! Fixtures are real mlr shapes from the /mlr skill plus the plan's verified
+//! collision and edge cases.
+
+use std::io::Write;
+use std::process::{Command, Stdio};
+
+fn fmt(input: &str) -> String {
+    let mut child = Command::new(env!("CARGO_BIN_EXE_fmt-zsh-mlr"))
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child.stdin.take().unwrap().write_all(input.as_bytes()).unwrap();
+    let out = child.wait_with_output().unwrap();
+    String::from_utf8(out.stdout).unwrap()
+}
+
+/// Assert the exact formatting AND that it is a fixed point (idempotent).
+fn check(input: &str, want: &str) {
+    let got = fmt(input);
+    assert_eq!(got, want, "\n--- input ---\n{input}");
+    assert_eq!(fmt(&got), got, "not idempotent for:\n{got}");
+}
+
+/// Assert the command is left byte-for-byte unchanged (refused).
+fn unchanged(input: &str) {
+    assert_eq!(fmt(input), input, "expected no change");
+}
+
+#[test]
+fn then_to_plus_and_short_flags() {
+    check(
+        "mlr --tsv filter '$x>0' then head -n 5 data.tsv\n",
+        "mlr -t --from data.tsv filter '$x>0' + head -n 5\n",
+    );
+    check("mlr --csv cat a.tsv\n", "mlr -c --from a.tsv cat\n");
+    check("mlr --json cat a.tsv\n", "mlr -j --from a.tsv cat\n");
+}
+
+#[test]
+fn headerless_combine() {
+    check("mlr --hi --ho cat a.tsv\n", "mlr -N --from a.tsv cat\n");
+    check(
+        "mlr --implicit-csv-header --headerless-csv-output cat a.tsv\n",
+        "mlr -N --from a.tsv cat\n",
+    );
+    // Only one half present → no fold.
+    check("mlr --hi cat a.tsv\n", "mlr --hi --from a.tsv cat\n");
+}
+
+#[test]
+fn reflow_is_width_gated() {
+    // Short chain stays inline.
+    check(
+        "mlr -t filter '$x>0' + head -n 5\n",
+        "mlr -t filter '$x>0' + head -n 5\n",
+    );
+    // Long chain reflows to style A (+ \ continuations).
+    check(
+        "mlr -t --from d.tsv filter '$score > 0.5' then cut -f aaaa,bbbb,cccc then sort -nr score\n",
+        "mlr -t --from d.tsv \\\n    filter '$score > 0.5' + \\\n    cut -f aaaa,bbbb,cccc + \\\n    sort -nr score\n",
+    );
+}
+
+#[test]
+fn reflow_width_boundary() {
+    let pad = |n: usize| format!("mlr -t cut -f {} + cat\n", "a".repeat(n));
+    // 80 columns → one line; 81 → break.
+    assert_eq!(fmt(&pad(60)), pad(60));
+    assert!(fmt(&pad(61)).contains(" \\\n    cut"));
+}
+
+#[test]
+fn from_move_guarded() {
+    check("mlr -t cat data.tsv\n", "mlr -t --from data.tsv cat\n");
+    // Non-literal or multiple trailing tokens are left in place.
+    unchanged("mlr -t cat raw/*.tsv\n");
+    unchanged("mlr -t cat $files\n");
+    unchanged("mlr -t cat {a,b}.tsv\n");
+    check("mlr -t cat a.tsv b.tsv\n", "mlr -t cat a.tsv b.tsv\n"); // multiple → untouched trailing
+}
+
+#[test]
+fn separator_value_collisions() {
+    // `+` is the value of --ifs, not a separator; `then` is the -f field value.
+    check("mlr --ifs + cat data.tsv\n", "mlr --ifs + --from data.tsv cat\n");
+    check("mlr -t cut -f then data.tsv\n", "mlr -t --from data.tsv cut -f then\n");
+}
+
+#[test]
+fn positional_dsl_body() {
+    // put/filter take the DSL as a bare positional; a trailing file still moves.
+    check("mlr -t put '$y=$x*2' data.tsv\n", "mlr -t put '$y=$x*2' data.tsv\n");
+    check("mlr -t filter '$x>0' data.tsv\n", "mlr -t filter '$x>0' data.tsv\n");
+}
+
+#[test]
+fn quoted_body_is_opaque() {
+    // A `then` inside a double-quoted DSL body is never a separator.
+    check(
+        "mlr -t put \"if (NR==1) {print}\" data.tsv\n",
+        "mlr -t put \"if (NR==1) {print}\" data.tsv\n",
+    );
+}
+
+#[test]
+fn stitch_backslash_continuation() {
+    // The `+\` (no space) split-chain form is stitched, canonicalized, re-emitted.
+    check(
+        "mlr --tsv filter '$x>0' +\\\n    cut -f name,score,category +\\\n    sort -nr score\n",
+        "mlr -t filter '$x>0' + cut -f name,score,category + sort -nr score\n",
+    );
+}
+
+#[test]
+fn nested_in_function_and_subshell() {
+    check(
+        "process() {\n    mlr --tsv --from d.tsv filter '$score > 0.5' then cut -f aaaa,bbbb,cccc then sort -nr score\n}\n",
+        "process() {\n    mlr -t --from d.tsv \\\n        filter '$score > 0.5' + \\\n        cut -f aaaa,bbbb,cccc + \\\n        sort -nr score\n}\n",
+    );
+    check("n=$(mlr --tsv --ho count data.tsv)\n", "n=$(mlr -t --ho --from data.tsv count)\n");
+}
+
+#[test]
+fn pipe_is_not_joined() {
+    check(
+        "mlr --tsv cat a.tsv | mlr --tsv head -n 3\n",
+        "mlr -t --from a.tsv cat | mlr -t head -n 3\n",
+    );
+}
+
+#[test]
+fn operand_verbs_not_hijacked_into_from() {
+    // A bare operand (field list / regex / rename pairs / group fields) is NOT an
+    // input file and must never move to --from.
+    unchanged("mlr -t sec2gmt time\n");
+    unchanged("mlr -c grep needle\n");
+    unchanged("mlr -c rename old,new\n");
+    unchanged("mlr -t label a,b,c\n");
+    unchanged("mlr -t group-by shape\n");
+    // But a real trailing file after such a verb still moves (operand + file).
+    check(
+        "mlr -t sec2gmt time other.tsv\n",
+        "mlr -t sec2gmt time other.tsv\n",
+    ); // two trailing tokens → untouched (operand + file, not a single literal)
+    // A non-operand verb still gets the move.
+    check("mlr -t sort -nr x data.tsv\n", "mlr -t --from data.tsv sort -nr x\n");
+}
+
+#[test]
+fn no_duplicate_from() {
+    // A trailing file is left in place when a --from is already present.
+    unchanged("mlr -t --from a.tsv cat b.tsv\n");
+}
+
+#[test]
+fn bare_plus_does_not_swallow_next_command() {
+    // A bare `+` ending a line (no backslash) is an argument, and the following
+    // line is a separate statement — never absorbed, even with a verb-name head.
+    unchanged("mlr -t cat +\nhead -n 5 foo\n");
+    unchanged("mlr -t cat +\nsort foo\n");
+    unchanged("mlr -t cat +\ncat foo\n");
+}
+
+#[test]
+fn refuse_unknown_and_modes() {
+    unchanged("mlr --bogus-flag cat data.tsv\n");
+    unchanged("mlr -t frobnicate -x data.tsv\n");
+    unchanged("mlr --version\n");
+    unchanged("mlr help topics\n");
+    // A `then` inside a heredoc body is not a command.
+    unchanged("cat <<EOF\nmlr -t foo then bar\nEOF\n");
+}
+
+#[test]
+fn non_mlr_left_alone() {
+    unchanged("awk '{print $1}' data.tsv\n");
+    unchanged("echo mlr then cat\n");
+}

@@ -1,0 +1,5 @@
+grammar/parser.c
+grammar/scanner.c
+grammar/node-types.json
+grammar/tree_sitter/
+target/

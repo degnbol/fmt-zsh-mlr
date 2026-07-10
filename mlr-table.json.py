@@ -3,9 +3,10 @@
 
 The `fmt-zsh-mlr` formatter rewrites mlr invocations in zsh source. To walk a
 chain left-to-right it must know, per (context, flag), whether the flag consumes
-the following token (the *consumes-arg bit*), plus the verb list, the non-chain
-mode list, and the long->short rename map. This script derives all of that and
-writes `mlr-table.json`.
+the following token (the *consumes-arg bit*), plus the verb list, which verbs take
+a bare positional operand (so a trailing bareword is an operand, not a movable
+input file), the non-chain mode list, and the long->short rename map. This script
+derives all of that and writes `mlr-table.json`.
 
 Two data sources:
 
@@ -15,12 +16,15 @@ Two data sources:
                               for prose-bracket consuming flags.
   mlr itself (behavioral)     the consumes-arg bit, probed per (context, flag).
 
-The bit is TRUE iff `mlr [verb] <flag>` (flag last, no value, empty stdin)
-errors with `option "<flag>" missing argument(s)`. mlr parses flags left-to-right
-*before* semantic validation, so a consuming flag placed last always trips the
-missing-argument error regardless of other required flags -- no masking, no
-skeleton needed (verified: `join -j` reports its own missing-argument, not a
-masked `-f` error).
+The bit is TRUE iff `mlr [verb] <flag>` (flag last, no value, empty stdin) fails
+to read the value, which mlr signals two ways: the clean `option "<flag>" missing
+argument(s)` error, or -- for flags whose value-read indexes the arg list without
+a bounds check -- a Go `panic: ... index out of range` (exit 2). Both mean the
+flag consumes; e.g. `head -n`/`tail -n` panic rather than erroring cleanly. mlr
+parses flags left-to-right *before* semantic validation, so a consuming flag
+placed last always trips one of these regardless of other required flags -- no
+masking, no skeleton needed (verified: `join -j` reports its own missing-argument,
+not a masked `-f` error).
 
 Run with no args (install.sh does this) to regenerate mlr-table.json; needs mlr
 on PATH. Run with `test` to self-check the offline parsing/curation logic (no
@@ -129,24 +133,28 @@ def probe_arity(verb, flag, cwd):
     """Return the consumes-arg bit for one (context, flag): 1, 0, or None.
 
     `verb` is None for global context. Runs `mlr [verb] <flag>` with the flag
-    last, no value, empty stdin. Returns 1 if stderr reports the flag's own
-    missing-argument error, 0 if it parses without one (bare boolean flag), and
-    None if the flag is unrecognized in this context (should not happen for an
-    enumerated flag; signals inventory/probe disagreement -> refuse to rewrite).
+    last, no value, empty stdin. Returns 1 if the missing value trips either the
+    clean missing-argument error or a bounds-check panic (index out of range),
+    0 if the flag parses without either (bare boolean flag), and None if the flag
+    is unrecognized in this context (should not happen for an enumerated flag;
+    signals inventory/probe disagreement -> refuse to rewrite).
 
     Runs in `cwd` (a throwaway dir): a parsed-but-not-erroring flag lets mlr
     start up, and a few flags (`--traceprofile`) write a file before failing on
     the absent verb, so probes are contained rather than littering the source.
     """
     argv = ["mlr"] + ([verb] if verb else []) + [flag]
-    err = subprocess.run(
+    proc = subprocess.run(
         argv, capture_output=True, text=True,
         stdin=subprocess.DEVNULL, timeout=10, cwd=cwd,
-    ).stderr
+    )
+    err = proc.stderr
     if f'option "{flag}" missing argument(s)' in err:
         return 1
     if f'option "{flag}" not recognized' in err:
         return None
+    if proc.returncode == 2 and "index out of range" in err:
+        return 1  # panicked reading the absent value -> the flag consumes it
     return 0
 
 
@@ -162,13 +170,58 @@ def probe_all(global_flags, verb_flags):
     with tempfile.TemporaryDirectory() as sandbox, ThreadPoolExecutor(max_workers=16) as pool:
         bits = list(pool.map(lambda vf: probe_arity(vf[0], vf[1], sandbox), jobs))
 
-    globals_out, verbs_out, inconclusive = {}, {}, []
+    # Seed every verb -- including flagless ones (only -h/--help, dropped above) --
+    # so a verb with no consuming flags is still known to the formatter.
+    globals_out, verbs_out, inconclusive = {}, {v: {} for v in verb_flags}, []
     for (verb, flag), bit in zip(jobs, bits):
         if bit is None:
             inconclusive.append((verb or "<global>", flag))
-        target = globals_out if verb is None else verbs_out.setdefault(verb, {})
+        target = globals_out if verb is None else verbs_out[verb]
         target[flag] = bit
     return globals_out, verbs_out, inconclusive
+
+
+# Unique per-verb suffix keeps a file-writing verb (tee/split) from creating the
+# shared token and poisoning a sibling's file-open check in the concurrent cwd.
+OPERAND_PROBE = "__fmtzshmlr_operand_probe__"
+
+
+def probe_operand(verb, cwd):
+    """Return True iff `verb` takes a bare positional operand (field list, regex,
+    DSL body, ...) rather than treating a trailing bareword as an input filename.
+
+    A single trailing bare literal is only safely movable to `--from` when the
+    last verb has no such operand. Decided by comparing two runs, without/with a
+    probe token: the token is a FILE (so: no operand) iff mlr reports it as an
+    unopenable file, or adding it leaves an identical non-zero error (the verb
+    rejected on a missing flag before ever consuming a positional, e.g. sort/cut
+    without -f). Anything else -- the token satisfied a required operand, or
+    changed the outcome -- means the verb consumes an operand.
+    """
+    token = f"{OPERAND_PROBE}_{verb}"
+
+    def run(extra):
+        p = subprocess.run(
+            ["mlr", verb, *extra], capture_output=True, text=True,
+            stdin=subprocess.DEVNULL, timeout=10, cwd=cwd,
+        )
+        return p.returncode, p.stderr
+
+    r0, e0 = run([])
+    r1, e1 = run([token])
+    if f"open {token}:" in e1:
+        return False
+    if e0 == e1 and r0 == r1 and r0 != 0:
+        return False
+    return True
+
+
+def probe_operands(verbs):
+    """Return the sorted list of verbs that take a bare positional operand."""
+    verbs = list(verbs)
+    with tempfile.TemporaryDirectory() as sandbox, ThreadPoolExecutor(max_workers=16) as pool:
+        takes = list(pool.map(lambda v: probe_operand(v, sandbox), verbs))
+    return sorted(v for v, t in zip(verbs, takes) if t)
 
 
 def check_rename_integrity(global_flags):
@@ -194,6 +247,7 @@ def generate():
     if inconclusive:
         print(f"warning: {len(inconclusive)} inconclusive probes (recorded, "
               f"will be refused): {inconclusive}", file=sys.stderr)
+    operand_verbs = probe_operands(verbs_out)
 
     table = {
         "mlr_version": mlr_version(),
@@ -201,12 +255,13 @@ def generate():
         "non_chain_modes": NON_CHAIN_MODES,
         "rename": RENAME,
         "combine": COMBINE,
+        "operand_verbs": operand_verbs,
         "global_flags": dict(sorted(globals_out.items())),
         "verb_flags": {v: dict(sorted(f.items())) for v, f in sorted(verbs_out.items())},
     }
     OUT.write_text(json.dumps(table, indent=2) + "\n")
-    print(f"wrote {OUT.name}: {table['mlr_version']}, "
-          f"{len(globals_out)} globals, {len(verbs_out)} verbs")
+    print(f"wrote {OUT.name}: {table['mlr_version']}, {len(globals_out)} globals, "
+          f"{len(verbs_out)} verbs ({len(operand_verbs)} operand-taking)")
 
 
 def selftest():
