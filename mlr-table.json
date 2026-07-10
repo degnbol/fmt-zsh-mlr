@@ -30,19 +30,20 @@
       "--ho"
     ]
   },
-  "operand_verbs": [
-    "aux-list",
-    "filter",
-    "grep",
-    "group-by",
-    "label",
-    "put",
-    "rename",
-    "sec2gmt",
-    "sec2gmtdate",
-    "seqgen",
-    "tee"
-  ],
+  "operand_arity": {
+    "filter": 1,
+    "grep": 1,
+    "group-by": 1,
+    "gsub": 2,
+    "label": 1,
+    "put": 1,
+    "rename": 1,
+    "sec2gmt": 1,
+    "sec2gmtdate": 1,
+    "ssub": 2,
+    "sub": 2,
+    "tee": 1
+  },
   "global_flags": {
     "--allow-ragged-csv-input": 0,
     "--allow-ragged-tsv-input": 0,

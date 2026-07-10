@@ -3,10 +3,11 @@
 
 The `fmt-zsh-mlr` formatter rewrites mlr invocations in zsh source. To walk a
 chain left-to-right it must know, per (context, flag), whether the flag consumes
-the following token (the *consumes-arg bit*), plus the verb list, which verbs take
-a bare positional operand (so a trailing bareword is an operand, not a movable
-input file), the non-chain mode list, and the long->short rename map. This script
-derives all of that and writes `mlr-table.json`.
+the following token (the *consumes-arg bit*), plus the verb list, how many
+positional operands each verb consumes before its trailing filename list (so
+genuine input files can be told from operands and moved to `--from`), the
+non-chain mode list, and the long->short rename map. This script derives all of
+that and writes `mlr-table.json`.
 
 Two data sources:
 
@@ -15,6 +16,12 @@ Two data sources:
                               arity -- the {…}-leading-bracket heuristic is wrong
                               for prose-bracket consuming flags.
   mlr itself (behavioral)     the consumes-arg bit, probed per (context, flag).
+
+Operand arity is NOT behaviorally probed -- a probe distinguishes only
+operand/no-operand, misses sub/gsub/ssub's two positionals, and misclassifies
+verbs like aux-list/seqgen; help usage lines omit the positionals too. It is a
+hand-curated table (OPERAND_ARITY), source-derived from the mlr Go source
+(pkg/transformers/) and integrity-checked against the enumerated verb list.
 
 The bit is TRUE iff `mlr [verb] <flag>` (flag last, no value, empty stdin) fails
 to read the value, which mlr signals two ways: the clean `option "<flag>" missing
@@ -78,6 +85,19 @@ RENAME = {
 # (behaviorally verified). Kept separate from RENAME because it is a many->one
 # emission rewrite, not a token rename.
 COMBINE = {"-N": ["--hi", "--ho"]}
+
+# Positional operands each verb consumes before its trailing filename list, from
+# the mlr Go source (pkg/transformers/). Verbs absent from this map take 0 (a
+# trailing bareword is a file). put/filter's single DSL operand is present ONLY
+# when neither -f nor -e supplies the expression -- that conditional lives in the
+# formatter's walk, not here (this table records the unconditional operand count).
+# sub/gsub/ssub take two (old text, new text); `sub --help` omits both, so the Go
+# source is the only reliable authority for arity.
+OPERAND_ARITY = {
+    "sub": 2, "gsub": 2, "ssub": 2,
+    "put": 1, "filter": 1, "grep": 1, "group-by": 1, "label": 1,
+    "rename": 1, "sec2gmt": 1, "sec2gmtdate": 1, "tee": 1,
+}
 
 
 def parse_flag_names(line):
@@ -181,47 +201,14 @@ def probe_all(global_flags, verb_flags):
     return globals_out, verbs_out, inconclusive
 
 
-# Unique per-verb suffix keeps a file-writing verb (tee/split) from creating the
-# shared token and poisoning a sibling's file-open check in the concurrent cwd.
-OPERAND_PROBE = "__fmtzshmlr_operand_probe__"
+def check_operand_arity_integrity(verb_flags):
+    """Assert every OPERAND_ARITY key is a real enumerated verb.
 
-
-def probe_operand(verb, cwd):
-    """Return True iff `verb` takes a bare positional operand (field list, regex,
-    DSL body, ...) rather than treating a trailing bareword as an input filename.
-
-    A single trailing bare literal is only safely movable to `--from` when the
-    last verb has no such operand. Decided by comparing two runs, without/with a
-    probe token: the token is a FILE (so: no operand) iff mlr reports it as an
-    unopenable file, or adding it leaves an identical non-zero error (the verb
-    rejected on a missing flag before ever consuming a positional, e.g. sort/cut
-    without -f). Anything else -- the token satisfied a required operand, or
-    changed the outcome -- means the verb consumes an operand.
+    Raises AssertionError naming any unknown verb -- guards the hand-curated arity
+    table against drifting out of sync with the mlr version's verb inventory.
     """
-    token = f"{OPERAND_PROBE}_{verb}"
-
-    def run(extra):
-        p = subprocess.run(
-            ["mlr", verb, *extra], capture_output=True, text=True,
-            stdin=subprocess.DEVNULL, timeout=10, cwd=cwd,
-        )
-        return p.returncode, p.stderr
-
-    r0, e0 = run([])
-    r1, e1 = run([token])
-    if f"open {token}:" in e1:
-        return False
-    if e0 == e1 and r0 == r1 and r0 != 0:
-        return False
-    return True
-
-
-def probe_operands(verbs):
-    """Return the sorted list of verbs that take a bare positional operand."""
-    verbs = list(verbs)
-    with tempfile.TemporaryDirectory() as sandbox, ThreadPoolExecutor(max_workers=16) as pool:
-        takes = list(pool.map(lambda v: probe_operand(v, sandbox), verbs))
-    return sorted(v for v, t in zip(verbs, takes) if t)
+    unknown = {v for v in OPERAND_ARITY if v not in verb_flags}
+    assert not unknown, f"operand-arity table references non-existent verbs: {sorted(unknown)}"
 
 
 def check_rename_integrity(global_flags):
@@ -242,12 +229,12 @@ def generate():
     global_flags = enumerate_global_flags()
     verb_flags = enumerate_verb_flags()
     check_rename_integrity(global_flags)
+    check_operand_arity_integrity(verb_flags)
 
     globals_out, verbs_out, inconclusive = probe_all(global_flags, verb_flags)
     if inconclusive:
         print(f"warning: {len(inconclusive)} inconclusive probes (recorded, "
               f"will be refused): {inconclusive}", file=sys.stderr)
-    operand_verbs = probe_operands(verbs_out)
 
     table = {
         "mlr_version": mlr_version(),
@@ -255,13 +242,13 @@ def generate():
         "non_chain_modes": NON_CHAIN_MODES,
         "rename": RENAME,
         "combine": COMBINE,
-        "operand_verbs": operand_verbs,
+        "operand_arity": dict(sorted(OPERAND_ARITY.items())),
         "global_flags": dict(sorted(globals_out.items())),
         "verb_flags": {v: dict(sorted(f.items())) for v, f in sorted(verbs_out.items())},
     }
     OUT.write_text(json.dumps(table, indent=2) + "\n")
     print(f"wrote {OUT.name}: {table['mlr_version']}, {len(globals_out)} globals, "
-          f"{len(verbs_out)} verbs ({len(operand_verbs)} operand-taking)")
+          f"{len(verbs_out)} verbs ({len(OPERAND_ARITY)} operand-taking)")
 
 
 def selftest():
@@ -283,6 +270,18 @@ def selftest():
         assert got == want, f"parse_flag_names({line!r}) = {got}, want {want}"
 
     check_rename_integrity(enumerate_global_flags())
+
+    verb_flags = enumerate_verb_flags()
+    check_operand_arity_integrity(verb_flags)
+    # Arity against the Go-source facts: the 2-operand trio, the 1-operand verbs,
+    # and a spot-check that a plain 0-operand verb is absent from the map.
+    for v in ("sub", "gsub", "ssub"):
+        assert OPERAND_ARITY[v] == 2, f"{v} must be arity 2"
+    for v in ("put", "filter", "grep", "group-by", "label", "rename",
+              "sec2gmt", "sec2gmtdate", "tee"):
+        assert OPERAND_ARITY[v] == 1, f"{v} must be arity 1"
+    for v in ("cat", "sort", "cut", "head", "split", "seqgen", "aux-list"):
+        assert v not in OPERAND_ARITY, f"{v} must be arity 0 (absent from map)"
     print("selftest ok")
 
 

@@ -18,9 +18,9 @@ pub struct Table {
     pub rename: HashMap<String, String>,
     /// a short flag that stands in for a fixed flag sequence, e.g. `-N` == `--hi --ho`.
     pub combine: HashMap<String, Vec<String>>,
-    /// verbs that take a bare positional operand (field list, regex, DSL, ...), so
-    /// a trailing bareword is an operand and must NOT be moved to `--from`.
-    operand_verbs: Vec<String>,
+    /// verb -> count of positional operands it consumes before the trailing file
+    /// list (field list, regex, DSL, old/new text, ...). Verbs absent take 0.
+    operand_arity: HashMap<String, u8>,
     /// global flag name -> consumes-arg bit (1 = consumes the following token).
     global_flags: HashMap<String, u8>,
     /// verb -> {flag name -> consumes-arg bit}.
@@ -47,10 +47,11 @@ impl Table {
         self.verb_flags.contains_key(name)
     }
 
-    /// Whether `verb` takes a bare positional operand (→ a trailing bareword is
-    /// not a movable input file).
-    pub fn verb_takes_operand(&self, verb: &str) -> bool {
-        self.operand_verbs.iter().any(|v| v == verb)
+    /// Count of positional operands `verb` consumes before its trailing file list
+    /// (0 if the verb takes none). The formatter's walk keeps this many leading
+    /// positionals with the verb; only the remainder are movable input files.
+    pub fn operand_arity(&self, verb: &str) -> usize {
+        self.operand_arity.get(verb).copied().unwrap_or(0) as usize
     }
 
     pub fn is_non_chain_mode(&self, name: &str) -> bool {

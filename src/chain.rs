@@ -135,7 +135,7 @@ pub fn parse_chain<'a>(args: &[Tok<'a>], t: &Table) -> Option<Chain<'a>> {
     // tail of consecutive loose positionals — the trailing file group is the
     // end-run on the last verb; positionals interrupted by a flag are not files.
     let mut verbs = vec![Verb { name: first_verb, args: Vec::new() }];
-    let mut run = 0;
+    let mut run: usize = 0;
     while let Some(a) = args.get(i) {
         if a.is_sep() {
             i += 1;
@@ -160,8 +160,24 @@ pub fn parse_chain<'a>(args: &[Tok<'a>], t: &Table) -> Option<Chain<'a>> {
         }
     }
 
-    // Split the trailing file group off the last verb's tail.
+    // The trailing file group is the last verb's tail loose-positional run minus
+    // the operands the verb itself consumes (grep regex, sub old/new, put DSL, …).
+    // An underfilled run (fewer positionals than the arity — malformed mlr) leaves
+    // no trailing files: saturating_sub clamps at 0 so the split never underflows.
     let last = verbs.last_mut().unwrap();
-    let trailing = last.args.split_off(last.args.len() - run);
+    let n_trailing = run.saturating_sub(operand_arity(t, last));
+    let trailing = last.args.split_off(last.args.len() - n_trailing);
     Some(Chain { globals, verbs, trailing })
+}
+
+/// Positional operands the last verb consumes before its trailing file list.
+/// `put`/`filter` take their one DSL operand only when neither `-f` nor `-e`
+/// supplies the expression; either flag drops the arity to 0.
+fn operand_arity(t: &Table, verb: &Verb) -> usize {
+    if matches!(verb.name.text, "put" | "filter")
+        && verb.args.iter().any(|a| a.text == "-f" || a.text == "-e")
+    {
+        return 0;
+    }
+    t.operand_arity(verb.name.text)
 }

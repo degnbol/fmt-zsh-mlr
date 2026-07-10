@@ -90,17 +90,25 @@ fn separator_value_collisions() {
 
 #[test]
 fn positional_dsl_body() {
-    // put/filter take the DSL as a bare positional; a trailing file still moves.
-    check("mlr -t put '$y=$x*2' data.tsv\n", "mlr -t put '$y=$x*2' data.tsv\n");
-    check("mlr -t filter '$x>0' data.tsv\n", "mlr -t filter '$x>0' data.tsv\n");
+    // put/filter consume the DSL as their 1 operand; a trailing file still moves.
+    check("mlr -t put '$y=$x*2' data.tsv\n", "mlr -t --from data.tsv put '$y=$x*2'\n");
+    check("mlr -t filter '$x>0' data.tsv\n", "mlr -t --from data.tsv filter '$x>0'\n");
+    // No trailing file → nothing to move.
+    check("mlr -t put '$y=$x*2'\n", "mlr -t put '$y=$x*2'\n");
+    // -f/-e supplies the expression: the DSL operand is gone, so the positional is
+    // a file (one → moved; two → left as trailing files).
+    check("mlr -t put -f s.mlr data.tsv\n", "mlr -t --from data.tsv put -f s.mlr\n");
+    check("mlr -t filter -e '$x>0' data.tsv\n", "mlr -t --from data.tsv filter -e '$x>0'\n");
+    unchanged("mlr -t put -f s.mlr a.tsv b.tsv\n");
 }
 
 #[test]
 fn quoted_body_is_opaque() {
-    // A `then` inside a double-quoted DSL body is never a separator.
+    // A `then` inside a double-quoted DSL body is never a separator. The body is
+    // put's operand, so the trailing file still moves.
     check(
         "mlr -t put \"if (NR==1) {print}\" data.tsv\n",
-        "mlr -t put \"if (NR==1) {print}\" data.tsv\n",
+        "mlr -t --from data.tsv put \"if (NR==1) {print}\"\n",
     );
 }
 
@@ -131,21 +139,41 @@ fn pipe_is_not_joined() {
 }
 
 #[test]
-fn operand_verbs_not_hijacked_into_from() {
-    // A bare operand (field list / regex / rename pairs / group fields) is NOT an
-    // input file and must never move to --from.
+fn operand_consumed_then_file_moves() {
+    // A verb's operand (field list / regex / rename pairs / group fields) is kept
+    // with the verb; with no trailing file the command is left untouched.
     unchanged("mlr -t sec2gmt time\n");
     unchanged("mlr -c grep needle\n");
     unchanged("mlr -c rename old,new\n");
     unchanged("mlr -t label a,b,c\n");
     unchanged("mlr -t group-by shape\n");
-    // But a real trailing file after such a verb still moves (operand + file).
-    check(
-        "mlr -t sec2gmt time other.tsv\n",
-        "mlr -t sec2gmt time other.tsv\n",
-    ); // two trailing tokens → untouched (operand + file, not a single literal)
+    // A real trailing file after the operand is consumed → moved to --from.
+    check("mlr -t sec2gmt time other.tsv\n", "mlr -t --from other.tsv sec2gmt time\n");
+    check("mlr -c grep needle data.csv\n", "mlr -c --from data.csv grep needle\n");
+    check("mlr -t group-by shape data.tsv\n", "mlr -t --from data.tsv group-by shape\n");
     // A non-operand verb still gets the move.
     check("mlr -t sort -nr x data.tsv\n", "mlr -t --from data.tsv sort -nr x\n");
+}
+
+#[test]
+fn two_operand_verbs_not_mangled() {
+    // sub/gsub/ssub take two positionals (old, new); the load-bearing case is a
+    // no-file invocation, which must stay byte-for-byte put.
+    unchanged("mlr -t sub -f x old new\n");
+    unchanged("mlr -t gsub -f x old new\n");
+    unchanged("mlr -t ssub -f x old new\n");
+    // With a trailing file the two operands are kept and only the file moves.
+    check("mlr -t sub -f x old new data.tsv\n", "mlr -t --from data.tsv sub -f x old new\n");
+    // Underfilled (invalid mlr): one operand where two are due → no move, no panic.
+    unchanged("mlr -t sub -f x old\n");
+}
+
+#[test]
+fn tee_operand_is_output_file() {
+    // tee's single operand is its output file; a following bareword is the chain
+    // input file and moves to --from. The operand alone is left in place.
+    unchanged("mlr -t tee out.tsv\n");
+    check("mlr -t tee out.tsv in.tsv\n", "mlr -t --from in.tsv tee out.tsv\n");
 }
 
 #[test]

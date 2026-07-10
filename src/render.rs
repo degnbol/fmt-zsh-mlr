@@ -38,15 +38,14 @@ pub fn render(chain: &Chain, base_col: usize, t: &Table) -> Rendered {
     let mut globals: Vec<String> = chain.globals.iter().map(|tk| canon_global(tk.text, t)).collect();
     apply_combine(&mut globals, t);
 
-    // Move a single bare-literal trailing file into --from, but only when it is
-    // unambiguously an input file: the last verb takes no positional operand
-    // (else the bareword is that operand — grep regex, sec2gmt field, ...), and no
-    // --from is already present (avoid emitting a second one).
+    // Move a single bare-literal trailing file into --from. The parse walk has
+    // already consumed each verb's positional operands, so anything left in
+    // `trailing` is an input file; guard only on it being a single bare literal
+    // with no --from already present (avoid emitting a second one).
     let mut trailing: Vec<String> = chain.trailing.iter().map(|tk| tk.text.to_string()).collect();
-    let last_verb = chain.verbs.last().unwrap().name.text;
     let has_from = globals.iter().any(|g| g == "--from");
     if let [only] = chain.trailing.as_slice() {
-        if only.is_literal_file() && !t.verb_takes_operand(last_verb) && !has_from {
+        if only.is_literal_file() && !has_from {
             globals.push("--from".into());
             globals.push(only.text.into());
             trailing.clear();
