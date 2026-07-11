@@ -76,6 +76,75 @@ struct Edit {
     text: String,
 }
 
+/// The gz decompressors we fold into `--from`, each with the exact flag list it
+/// must carry (mlr auto-decompresses by `.gz` suffix, so these three all feed the
+/// original bytes). Anything else — extra/wrong flags, ≠1 operand — refuses.
+const DECOMPRESSORS: &[(&str, &[&str])] = &[("gzcat", &[]), ("gunzip", &["-c"]), ("gzip", &["-dc"])];
+
+/// The single `.gz` bareword operand of a decompressor `command`, or None unless
+/// it is exactly `<gzcat>` / `<gunzip> -c` / `<gzip> -dc` followed by one literal
+/// `word` file ending in `.gz`. The command_name is child 0; the rest must match
+/// the decompressor's flag list, then the lone operand.
+fn decompressor_gz_operand<'a>(cmd: Node, src: &'a [u8]) -> Option<&'a str> {
+    let name = cmd.child_by_field_name("name").or_else(|| cmd.child(0)).map(|n| node_text(n, src))?;
+    let flags = DECOMPRESSORS.iter().find(|(n, _)| *n == name).map(|(_, f)| *f)?;
+
+    let mut cursor = cmd.walk();
+    let args: Vec<Node> = cmd.children(&mut cursor).skip(1).collect();
+    if args.len() != flags.len() + 1 {
+        return None; // wrong flag count or ≠1 operand
+    }
+    for (arg, want) in args.iter().zip(flags) {
+        if arg.kind() != "word" || node_text(*arg, src) != *want {
+            return None;
+        }
+    }
+    let operand = args[flags.len()];
+    let text = node_text(operand, src);
+    let is_gz = operand.kind() == "word"
+        && Tok::classify("word", text).is_literal_file()
+        && text.ends_with(".gz");
+    is_gz.then_some(text)
+}
+
+/// If `children` are a decompressor head piped straight into an stdin-reading mlr
+/// (`<decompressor> FILE.gz | mlr …`), build the edit that drops the decompressor
+/// and moves `FILE.gz` into the mlr chain's `--from`. Returns the edit plus the
+/// mlr command's node id (so the caller skips re-rendering it standalone). The
+/// deletion's safety rests on the closed decompressor set + probed mlr facts
+/// (`gz_autodetect`, stdin-ignored-when-file-present), not on the multiset guard —
+/// the guard only proves `FILE.gz` survived and no mlr arg was added or dropped.
+fn gz_pipe_to_from(children: &[Node], src: &[u8], t: &Table) -> Option<(Edit, usize)> {
+    if !t.gz_autodetect() {
+        return None; // a future mlr without extension auto-detect would mis-rewrite
+    }
+    let decomp = *children.first()?;
+    if decomp.kind() != "command" || children.get(1)?.kind() != "|" {
+        return None; // head must be a bare command (not a redirected_statement) then a pipe
+    }
+    let mlr = *children.get(2)?;
+    if !is_mlr_command(mlr, src) {
+        return None; // intervening stage, or mlr not the next stage
+    }
+    let file = decompressor_gz_operand(decomp, src)?;
+
+    let args = collect_args(&[mlr], src);
+    let mut chain = parse_chain(&args, t)?;
+    if chain.globals.iter().any(|g| g.text == "--from") || !chain.trailing.is_empty() {
+        return None; // mlr already reads a file → rewriting would feed it both
+    }
+
+    // Feed FILE.gz through the phase-4 trailing→--from move. The guard's `original`
+    // gains the same token so the before/after bags balance (--from normalizes away).
+    let file_tok = Tok::classify("word", file);
+    chain.trailing.push(file_tok);
+    let mut original = args.clone();
+    original.push(file_tok);
+    let text = render_guarded(&chain, &original, indent_col(src, decomp.start_byte()), t)?;
+
+    Some((Edit { start: decomp.start_byte(), end: mlr.end_byte(), text }, mlr.id()))
+}
+
 /// Walk `node`'s children, collecting edits for every mlr chain found (recursing
 /// into non-mlr subtrees to catch chains nested in `$(...)`, functions, etc.).
 fn visit(node: Node, src: &[u8], t: &Table, edits: &mut Vec<Edit>) {
@@ -83,10 +152,21 @@ fn visit(node: Node, src: &[u8], t: &Table, edits: &mut Vec<Edit>) {
         let mut cursor = node.walk();
         node.children(&mut cursor).collect()
     };
+    // A `<decompressor> FILE.gz | mlr …` pipeline collapses to `mlr … --from FILE.gz`
+    // in one edit; skip re-rendering the matched mlr standalone (it would overlap).
+    let skip_mlr = (node.kind() == "pipeline")
+        .then(|| gz_pipe_to_from(&children, src, t))
+        .flatten()
+        .map(|(edit, id)| {
+            edits.push(edit);
+            id
+        });
     let mut i = 0;
     while i < children.len() {
         let c = children[i];
-        if is_mlr_command(c, src) {
+        if Some(c.id()) == skip_mlr {
+            i += 1;
+        } else if is_mlr_command(c, src) {
             let mut frags = vec![c];
             let mut j = i;
             while is_continuation_fragment(*frags.last().unwrap(), src)

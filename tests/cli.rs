@@ -202,6 +202,52 @@ fn refuse_unknown_and_modes() {
 }
 
 #[test]
+fn gz_pipe_folds_to_from() {
+    // Each decompressor spelling folds into --from; the mlr chain reformats too.
+    check("gzcat a.tsv.gz | mlr -t cat\n", "mlr -t --from a.tsv.gz cat\n");
+    check("gunzip -c a.tsv.gz | mlr -t cat\n", "mlr -t --from a.tsv.gz cat\n");
+    check("gzip -dc a.tsv.gz | mlr -t cat\n", "mlr -t --from a.tsv.gz cat\n");
+    // then→+ and short-flag canonicalization ride along.
+    check(
+        "gzcat a.tsv.gz | mlr --tsv filter '$x>0' then head -n 5\n",
+        "mlr -t --from a.tsv.gz filter '$x>0' + head -n 5\n",
+    );
+    // A downstream stage after mlr survives, outside the folded span.
+    check(
+        "gzcat a.tsv.gz | mlr -t cat | head -n 3\n",
+        "mlr -t --from a.tsv.gz cat | head -n 3\n",
+    );
+}
+
+#[test]
+fn gz_pipe_refuses() {
+    // Operand not a bare `.gz` literal.
+    unchanged("gzcat \"a.tsv.gz\" | mlr -t cat\n");
+    unchanged("gzcat $f | mlr -t cat\n");
+    unchanged("gzcat *.tsv.gz | mlr -t cat\n");
+    unchanged("gzcat a.tsv | mlr -t cat\n");
+    // Wrong operand count.
+    unchanged("gzcat | mlr -t cat\n");
+    unchanged("gzcat a.tsv.gz b.tsv.gz | mlr -t cat\n");
+    // Wrong / extra decompressor flags.
+    unchanged("gunzip a.tsv.gz | mlr -t cat\n");
+    unchanged("gzcat -f a.tsv.gz | mlr -t cat\n");
+    unchanged("gzip -d -c a.tsv.gz | mlr -t cat\n");
+    // A redirect on the decompressor is not unwrapped.
+    unchanged("gzcat 2>/dev/null a.tsv.gz | mlr -t cat\n");
+    // Decompressor not the pipeline head; an intervening stage before mlr.
+    unchanged("cat x | gzcat a.tsv.gz | mlr -t cat\n");
+    unchanged("gzcat a.tsv.gz | grep x | mlr -t cat\n");
+    // mlr already reads a file → the fold refuses (the decompressor pipe stays);
+    // the inner mlr still reformats on its own (trailing b.tsv → --from).
+    unchanged("gzcat a.tsv.gz | mlr -t --from b.tsv cat\n");
+    check(
+        "gzcat a.tsv.gz | mlr -t cat b.tsv\n",
+        "gzcat a.tsv.gz | mlr -t --from b.tsv cat\n",
+    );
+}
+
+#[test]
 fn non_mlr_left_alone() {
     unchanged("awk '{print $1}' data.tsv\n");
     unchanged("echo mlr then cat\n");

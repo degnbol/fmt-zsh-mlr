@@ -13,6 +13,9 @@ pub struct Table {
     /// Stamps the mlr version the table was probed against (schema/provenance).
     #[allow(dead_code)]
     pub mlr_version: String,
+    /// mlr auto-decompresses input by `.gz` suffix (probed at generate time). The
+    /// decompressor-pipe → `--from` rewrite refuses when false.
+    gz_autodetect: bool,
     pub non_chain_modes: Vec<String>,
     /// long flag -> canonical (usually short) spelling, e.g. `--csv` -> `-c`.
     pub rename: HashMap<String, String>,
@@ -52,6 +55,11 @@ impl Table {
     /// positionals with the verb; only the remainder are movable input files.
     pub fn operand_arity(&self, verb: &str) -> usize {
         self.operand_arity.get(verb).copied().unwrap_or(0) as usize
+    }
+
+    /// Whether mlr auto-decompresses `.gz` input in this version's probed table.
+    pub fn gz_autodetect(&self) -> bool {
+        self.gz_autodetect
     }
 
     pub fn is_non_chain_mode(&self, name: &str) -> bool {
