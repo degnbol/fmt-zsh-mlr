@@ -34,20 +34,48 @@ generalised into:
 - `sort … + stats1 -g` — group output order tracks input row order, which the sort
   sets. Aggregation reads row order implicitly.
 
-## Phase 7 — dead `reorder`
+## Done through Phase 7
 
-`reorder` is dead before a terminator that emits an explicit, flag-determined column
-list (`uniq -f/-g`, `template -f`), which re-imposes full column identity and erases
-any prior ordering — regardless of `reorder`'s own field list, so no set comparison.
+Phases 4–7 are shipped: trailing-file → `--from`, decompressor-pipe → `--from`,
+dead `cat`, and dead `reorder` before a column-list-imposing terminator (`uniq
+-f/-g`, `template -f`). Strict adjacency only; `eliminate.rs` holds the reorder
+recognizer and pass. Later phases below still pending.
+
+## Deferred: live `reorder` fusion into terminator field-list
+
+Phase 7 only *deletes* a `reorder` whose effect is erased. The dual case is a *live*
+`reorder` immediately **after** a column-list-imposing terminator, folded into that
+terminator's field list:
 
 ```zsh
-mlr -t reorder -f b,a + uniq -f a,b,c f.tsv   # ->  mlr -t uniq -f a,b,c f.tsv
+mlr -t uniq -g a,b + reorder -f b,a f.tsv   # ->  mlr -t uniq -g b,a f.tsv
 ```
 
-Start with strict adjacency (nothing between `reorder` and the terminator); widen
-later, from real cases, to a small allowlist of column-order-agnostic intervening
-verbs. `reorder` before another `reorder` is NOT dead (the second keeps the first's
-leftover order).
+Safe because the terminator's group/template field set is unchanged (same dedup key,
+same first-appearance row order) — only the emitted column *order* changes, and the
+reorder is what set it.
+
+Narrow scope to keep the safety argument small:
+
+- **Order-only flags only** (`-f` front, `-e` end). Refuse `-b`/`-a` (pivot),
+  `-r` (reverse) until there's a real case.
+- **Permutation must cover exactly the terminator's emitted fields.** Fold =
+  reorder's list, then the terminator's remaining fields in original order
+  (`uniq -g a,b,c + reorder -f c` → `uniq -g c,a,b`). A reorder naming a field the
+  terminator doesn't emit → refuse.
+- **No `count` column involved.** `uniq -c`/`-n` appends `count`, which the `-g`
+  list can't reorder; a reorder touching it → refuse.
+
+Two pieces of new machinery:
+
+- A permutation engine applying `-f`/`-e` to the terminator's emitted column list,
+  plus the terminator's column-identity (uniq group list ± trailing `count`;
+  template `-f` list).
+- **A guard extension** — the hard part. This *rewrites a value token* (`a,b` →
+  `b,a`), which the `render_guarded` multiset check is built to reject. Needs a
+  position-scoped "these two comma-lists are permutation-equivalent here" credit,
+  and a bug in it is a **miscompile**, not a conservative refuse — so it carries the
+  bulk of the review cost.
 
 ## Deferred: `cut`/`having-fields` -> schema-imposing verb
 

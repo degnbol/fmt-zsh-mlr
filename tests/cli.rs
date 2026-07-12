@@ -103,6 +103,51 @@ fn dead_cat() {
 }
 
 #[test]
+fn dead_reorder() {
+    // Adjacent reorder before a flag-ordered terminator → reorder dropped.
+    check("mlr -t reorder -f b,a + uniq -f a,b,c f.tsv\n",
+          "mlr -t --from f.tsv uniq -f a,b,c\n");
+    check("mlr -t reorder -f c,b + uniq -g a,b,c f.tsv\n",
+          "mlr -t --from f.tsv uniq -g a,b,c\n");
+    check("mlr -t reorder -e -f a + template -f a,b,c f.tsv\n",
+          "mlr -t --from f.tsv template -f a,b,c\n");
+    check("mlr -t reorder -f c,b + uniq -g a,b -c f.tsv\n",
+          "mlr -t --from f.tsv uniq -g a,b -c\n");
+    // then→+ / short-flag canon rides along; no trailing file, reorder still dead.
+    check("mlr --tsv reorder -f b,a then uniq -f a,b,c\n",
+          "mlr -t uniq -f a,b,c\n");
+    // Consecutive reorders both die in one pass.
+    check("mlr -t reorder -f c + reorder -f b + uniq -g a,b,c f.tsv\n",
+          "mlr -t --from f.tsv uniq -g a,b,c\n");
+    // Downstream verb after the terminator is irrelevant to deadness.
+    check("mlr -t reorder -f b,a + uniq -g a,b + sort -nr a f.tsv\n",
+          "mlr -t --from f.tsv uniq -g a,b + sort -nr a\n");
+    // Composes with dead-cat.
+    check("mlr -t reorder -f b,a + cat + uniq -f a,b,c f.tsv\n",
+          "mlr -t --from f.tsv uniq -f a,b,c\n");
+    // Value-consuming reorder flag (-a is arity-1): guard's removed-bag still
+    // reconciles (reorder args are verbatim, none in the rename/combine maps).
+    check("mlr -t reorder -a c,b + uniq -g a,b,c f.tsv\n",
+          "mlr -t --from f.tsv uniq -g a,b,c\n");
+    // template with both -f and -t → accepted (has(-f) true), and safe.
+    check("mlr -t reorder -f c,b + template -f a,b -t tmpl.csv f.tsv\n",
+          "mlr -t --from f.tsv template -f a,b -t tmpl.csv\n");
+
+    // Traps — reorder is LIVE, leave the chain's verbs intact.
+    check("mlr -t reorder -f c,b + uniq -x a f.tsv\n",
+          "mlr -t --from f.tsv reorder -f c,b + uniq -x a\n");
+    check("mlr -t reorder -f c,b + uniq -a f.tsv\n",
+          "mlr -t --from f.tsv reorder -f c,b + uniq -a\n");
+    // Conservative miss (NOT a live-reorder trap): `template -t` w/o -f is safe to
+    // eliminate before, but the recognizer keys on -f, so it's left untouched.
+    check("mlr -t reorder -f c,b + template -t t.csv f.tsv\n",
+          "mlr -t --from f.tsv reorder -f c,b + template -t t.csv\n");
+    // Strict adjacency — intervening verb blocks elimination.
+    check("mlr -t reorder -f c,b + sort -nr a + uniq -g a,b,c f.tsv\n",
+          "mlr -t --from f.tsv reorder -f c,b + sort -nr a + uniq -g a,b,c\n");
+}
+
+#[test]
 fn separator_value_collisions() {
     // `+` is the value of --ifs, not a separator; `then` is the -f field value.
     check("mlr --ifs + cat data.tsv\n", "mlr --ifs + --from data.tsv cat\n");
