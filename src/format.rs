@@ -2,6 +2,7 @@
 //! canonical renderings back in — leaving everything else byte-for-byte.
 
 use crate::chain::{parse_chain, Tok};
+use crate::eliminate::eliminate_dead_verbs;
 use crate::render::render_guarded;
 use crate::table::Table;
 use tree_sitter::{Node, Parser};
@@ -140,7 +141,8 @@ fn gz_pipe_to_from(children: &[Node], src: &[u8], t: &Table) -> Option<(Edit, us
     chain.trailing.push(file_tok);
     let mut original = args.clone();
     original.push(file_tok);
-    let text = render_guarded(&chain, &original, indent_col(src, decomp.start_byte()), t)?;
+    let removed = eliminate_dead_verbs(&mut chain);
+    let text = render_guarded(&chain, &original, &removed, indent_col(src, decomp.start_byte()), t)?;
 
     Some((Edit { start: decomp.start_byte(), end: mlr.end_byte(), text }, mlr.id()))
 }
@@ -178,8 +180,9 @@ fn visit(node: Node, src: &[u8], t: &Table, edits: &mut Vec<Edit>) {
             let start = frags[0].start_byte();
             let end = frags.last().unwrap().end_byte();
             let args = collect_args(&frags, src);
-            if let Some(chain) = parse_chain(&args, t) {
-                if let Some(text) = render_guarded(&chain, &args, indent_col(src, start), t) {
+            if let Some(mut chain) = parse_chain(&args, t) {
+                let removed = eliminate_dead_verbs(&mut chain);
+                if let Some(text) = render_guarded(&chain, &args, &removed, indent_col(src, start), t) {
                     edits.push(Edit { start, end, text });
                 }
             }

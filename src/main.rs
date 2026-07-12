@@ -1,12 +1,14 @@
-//! Cosmetic, computation-preserving formatter for `mlr` invocations in zsh source.
+//! Computation-preserving formatter for `mlr` invocations in zsh source.
 //!
 //!   fmt-zsh-mlr [FILE]      format FILE (or stdin) to stdout
 //!   fmt-zsh-mlr -i FILE...  format files in place
 //!
 //! Only mlr chains change (flag spelling, `then`→`+`, `+ \` reflow, trailing file
-//! → `--from`); every other byte is preserved. Unformattable chains are left as-is.
+//! → `--from`, dead `cat` elimination); every other byte is preserved.
+//! Unformattable chains are left as-is.
 
 mod chain;
+mod eliminate;
 mod format;
 mod render;
 mod table;

@@ -126,10 +126,18 @@ fn normalized_bag(tokens: impl IntoIterator<Item = String>, t: &Table) -> Vec<St
 }
 
 /// Render a chain and verify the guard: the multiset of resolved argument tokens
-/// is preserved modulo the known alias map. On mismatch, return None (refuse).
-pub fn render_guarded(chain: &Chain, original: &[Tok], base_col: usize, t: &Table) -> Option<String> {
+/// is preserved modulo the known alias map, once the tokens a rewrite pass
+/// declared it `removed` are credited to the after bag. On mismatch, return None
+/// (refuse).
+pub fn render_guarded(
+    chain: &Chain,
+    original: &[Tok],
+    removed: &[String],
+    base_col: usize,
+    t: &Table,
+) -> Option<String> {
     let rendered = render(chain, base_col, t);
     let before = normalized_bag(original.iter().map(|tk| tk.text.to_string()), t);
-    let after = normalized_bag(rendered.tokens.iter().cloned(), t);
+    let after = normalized_bag(rendered.tokens.iter().cloned().chain(removed.iter().cloned()), t);
     (before == after).then_some(rendered.text)
 }

@@ -65,10 +65,13 @@ fn reflow_is_width_gated() {
 
 #[test]
 fn reflow_width_boundary() {
-    let pad = |n: usize| format!("mlr -t cut -f {} + cat\n", "a".repeat(n));
+    // Non-eliminable filler (`+ sort -f x`) so the fixture round-trips: the fixed
+    // head+tail `mlr -t cut -f ` + ` + sort -f x` is 26 chars, so pad(54) = 80
+    // (inline) and pad(55) = 81 (break).
+    let pad = |n: usize| format!("mlr -t cut -f {} + sort -f x\n", "a".repeat(n));
     // 80 columns → one line; 81 → break.
-    assert_eq!(fmt(&pad(60)), pad(60));
-    assert!(fmt(&pad(61)).contains(" \\\n    cut"));
+    assert_eq!(fmt(&pad(54)), pad(54));
+    assert!(fmt(&pad(55)).contains(" \\\n    cut"));
 }
 
 #[test]
@@ -79,6 +82,24 @@ fn from_move_guarded() {
     unchanged("mlr -t cat $files\n");
     unchanged("mlr -t cat {a,b}.tsv\n");
     check("mlr -t cat a.tsv b.tsv\n", "mlr -t cat a.tsv b.tsv\n"); // multiple → untouched trailing
+}
+
+#[test]
+fn dead_cat() {
+    check("mlr -t --from f.tsv cat + uniq -a\n", "mlr -t --from f.tsv uniq -a\n");
+    check("mlr -t cat + uniq -a f.tsv\n", "mlr -t --from f.tsv uniq -a\n");
+    check("mlr -t uniq -a + cat\n", "mlr -t uniq -a\n");
+    check("mlr -t uniq -a + cat + sort -nr x\n", "mlr -t uniq -a + sort -nr x\n");
+    check("mlr -t cat + cat + uniq -a\n", "mlr -t uniq -a\n");
+    check("mlr -t cat then uniq -a\n", "mlr -t uniq -a\n"); // then variant
+    // cat with args is not identity — kept.
+    check("mlr -t cat -g x + uniq -a\n", "mlr -t cat -g x + uniq -a\n");
+    // Only verb — kept (Phase-4 --from move still applies).
+    check("mlr -t cat data.tsv\n", "mlr -t --from data.tsv cat\n");
+    // All-cats — keep one, move file.
+    check("mlr -t cat + cat data.tsv\n", "mlr -t --from data.tsv cat\n");
+    // Non-movable trailing re-attaches to the survivor.
+    check("mlr -t uniq -a + cat raw/*.tsv\n", "mlr -t uniq -a raw/*.tsv\n");
 }
 
 #[test]
