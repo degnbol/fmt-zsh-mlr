@@ -69,9 +69,30 @@ fn reflow_width_boundary() {
     // head+tail `mlr -t cut -f ` + ` + sort -f x` is 26 chars, so pad(54) = 80
     // (inline) and pad(55) = 81 (break).
     let pad = |n: usize| format!("mlr -t cut -f {} + sort -f x\n", "a".repeat(n));
-    // 80 columns → one line; 81 → break.
+    // 80 columns → one line; 81 → break. No `--from`, so the head rides with the
+    // first verb and only the verb boundary breaks.
     assert_eq!(fmt(&pad(54)), pad(54));
-    assert!(fmt(&pad(55)).contains(" \\\n    cut"));
+    assert!(fmt(&pad(55)).starts_with("mlr -t cut"));
+    assert!(fmt(&pad(55)).contains(" + \\\n    sort"));
+}
+
+#[test]
+fn head_isolated_only_when_it_carries_a_value() {
+    // Bare toggles only (`-t`): an over-width chain keeps the head on the first verb's
+    // line and breaks only between verbs — `mlr -t \` alone would be pointless churn.
+    check(
+        "mlr -t join -j mcsa_id,mechanism_id,step_id -f left.tsv + sort -nf mcsa_id,mechanism_id,step_id\n",
+        "mlr -t join -j mcsa_id,mechanism_id,step_id -f left.tsv + \\\n    sort -nf mcsa_id,mechanism_id,step_id\n",
+    );
+    // Toggle-only single verb has no verb boundary to break at, so an over-width
+    // chain stays a one-liner (nothing to gain from splitting the head).
+    unchanged(&format!("mlr -t join -j {} -f left.tsv\n", "k".repeat(80)));
+    // A value-carrying global flag makes the head worth isolating — `--from` and,
+    // just as well, any other value flag (`--ofmt`).
+    let with_from = format!("mlr -t --ho --from ./{}.tsv join -j k\n", "d".repeat(50));
+    assert!(fmt(&with_from).contains(" \\\n    join"));
+    let with_ofmt = format!("mlr -t --ofmt %.6f sort -nf {}\n", "col".repeat(25));
+    assert!(fmt(&with_ofmt).contains(" \\\n    sort"));
 }
 
 #[test]

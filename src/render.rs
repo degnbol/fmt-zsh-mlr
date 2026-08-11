@@ -79,10 +79,28 @@ pub fn render(chain: &Chain, base_col: usize, t: &Table) -> Rendered {
         oneline
     } else {
         let cont = " ".repeat(base_col + 4);
-        let mut lines = vec![format!("{head} \\")];
-        for (k, seg) in segments.iter().enumerate() {
-            let tail = if k + 1 < segments.len() { " + \\" } else { "" };
-            lines.push(format!("{cont}{seg}{tail}"));
+        let tail = |k: usize| if k + 1 < segments.len() { " + \\" } else { "" };
+        // A global flag carrying a value (`--from PATH`, `--ofmt FMT`, `--ifs …`)
+        // earns the head its own line — that value is what makes the head long and
+        // worth reading apart from the verbs. A head of only bare toggles (`-t`,
+        // `--hi`) rides with the first verb instead: splitting `mlr -t` onto its own
+        // line is pointless churn. A single-verb chain of that shape therefore stays a
+        // one-liner — an inherent overflow we leave alone rather than break at a seam
+        // that saves nothing.
+        let head_carries_value = globals.iter().any(|g| match g.split_once('=') {
+            Some(_) => g.starts_with("--"),                 // --name=value, inline value
+            None => t.global_consumes(g) == Some(true),     // --name <value>, flag only
+        });
+        let mut lines = Vec::new();
+        let first_cont = if head_carries_value {
+            lines.push(format!("{head} \\"));
+            0
+        } else {
+            lines.push(format!("{head} {}{}", segments[0], tail(0)));
+            1
+        };
+        for k in first_cont..segments.len() {
+            lines.push(format!("{cont}{}{}", segments[k], tail(k)));
         }
         lines.join("\n")
     };
