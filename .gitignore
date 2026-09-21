@@ -1,3 +1,4 @@
+grammar/.revision
 grammar/parser.c
 grammar/scanner.c
 grammar/node-types.json

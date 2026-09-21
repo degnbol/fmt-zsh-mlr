@@ -79,7 +79,7 @@ check reproducible "$(diff "$before" mlr-table.json >/dev/null && print same || 
 rm "$before"
 
 # Formatter end-to-end tests (needs the vendored grammar + the current table).
-[[ -f grammar/parser.c ]] || ./grammar/fetch.sh
+./grammar/fetch.sh
 if cargo test --quiet; then print "ok: cargo test"; else fail=1; fi
 
 exit $fail

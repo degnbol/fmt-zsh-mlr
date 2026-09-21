@@ -1,6 +1,6 @@
-// Compile the vendored tree-sitter-zsh grammar (georgeharker fork, revision in
-// grammar/REVISION — the same parser nvim runs). install.sh fetches the generated
-// C into grammar/; it is gitignored (parser.c is ~34 MB).
+// Compile the vendored tree-sitter-zsh grammar (georgeharker fork, at the revision
+// nvim's own parser is built from). install.sh fetches the generated C into
+// grammar/; it is gitignored (parser.c is ~34 MB).
 use std::path::Path;
 
 fn main() {

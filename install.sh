@@ -6,8 +6,9 @@
 set -euo pipefail
 cd ${0:A:h}
 
-# Vendor the tree-sitter-zsh C source (gitignored, ~34 MB) if absent.
-[[ -f grammar/parser.c ]] || ./grammar/fetch.sh
+# Vendor the tree-sitter-zsh C source (gitignored, ~34 MB); no-op when already
+# at nvim's parser revision.
+./grammar/fetch.sh
 
 cargo build --release
 
