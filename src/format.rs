@@ -3,19 +3,10 @@
 
 use crate::chain::{parse_chain, Tok};
 use crate::eliminate::{eliminate_dead_reorder, eliminate_dead_verbs};
+use crate::parse::{has_bare_newline_gap, parser};
 use crate::render::render_guarded;
 use crate::table::Table;
-use tree_sitter::{Node, Parser};
-
-extern "C" {
-    fn tree_sitter_zsh() -> tree_sitter::Language;
-}
-
-fn parser() -> Parser {
-    let mut p = Parser::new();
-    p.set_language(&unsafe { tree_sitter_zsh() }).unwrap();
-    p
-}
+use tree_sitter::Node;
 
 fn node_text<'a>(node: Node, src: &'a [u8]) -> &'a str {
     node.utf8_text(src).unwrap()
@@ -127,6 +118,9 @@ fn gz_pipe_to_from(children: &[Node], src: &[u8], t: &Table) -> Option<(Edit, us
     if !is_mlr_command(mlr, src) {
         return None; // intervening stage, or mlr not the next stage
     }
+    if has_bare_newline_gap(mlr, src) {
+        return None; // the node spans two statements (parser bug)
+    }
     let file = decompressor_gz_operand(decomp, src)?;
 
     let args = collect_args(&[mlr], src);
@@ -181,7 +175,9 @@ fn visit(node: Node, src: &[u8], t: &Table, edits: &mut Vec<Edit>) {
             let start = frags[0].start_byte();
             let end = frags.last().unwrap().end_byte();
             let args = collect_args(&frags, src);
-            if let Some(mut chain) = parse_chain(&args, t) {
+            let spans_statements = frags.iter().any(|f| has_bare_newline_gap(*f, src));
+            let chain = if spans_statements { None } else { parse_chain(&args, t) };
+            if let Some(mut chain) = chain {
                 let mut removed = eliminate_dead_verbs(&mut chain);
                 removed.extend(eliminate_dead_reorder(&mut chain));
                 if let Some(text) = render_guarded(&chain, &args, &removed, indent_col(src, start), t) {

@@ -10,6 +10,7 @@
 mod chain;
 mod eliminate;
 mod format;
+mod parse;
 mod render;
 mod table;
 
@@ -17,6 +18,7 @@ use std::io::{Read, Write};
 use std::process::ExitCode;
 
 use format::format_source;
+use parse::misparses;
 use table::Table;
 
 fn read_stdin() -> std::io::Result<String> {
@@ -26,6 +28,13 @@ fn read_stdin() -> std::io::Result<String> {
 }
 
 fn format_or_report(src: &str, name: &str, t: &Table) -> Option<String> {
+    for m in misparses(src) {
+        eprintln!(
+            "fmt-zsh-mlr: {name}:{}: parsed as part of row {} (tree-sitter-zsh bug); \
+             mlr chains there may be left unformatted",
+            m.row, m.host_row
+        );
+    }
     match format_source(src, t) {
         Some(out) => Some(out),
         None => {

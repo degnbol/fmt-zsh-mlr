@@ -5,15 +5,28 @@
 use std::io::Write;
 use std::process::{Command, Stdio};
 
-fn fmt(input: &str) -> String {
+/// Run the binary on `input` and assert that it exits with status 0.
+///
+/// Args:
+///     input: Text fed to stdin.
+///
+/// Returns:
+///     stdout and stderr.
+fn run(input: &str) -> (String, String) {
     let mut child = Command::new(env!("CARGO_BIN_EXE_fmt-zsh-mlr"))
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
         .spawn()
         .unwrap();
     child.stdin.take().unwrap().write_all(input.as_bytes()).unwrap();
     let out = child.wait_with_output().unwrap();
-    String::from_utf8(out.stdout).unwrap()
+    assert!(out.status.success(), "non-zero exit for:\n{input}");
+    (String::from_utf8(out.stdout).unwrap(), String::from_utf8(out.stderr).unwrap())
+}
+
+fn fmt(input: &str) -> String {
+    run(input).0
 }
 
 /// Assert the exact formatting AND that it is a fixed point (idempotent).
@@ -276,6 +289,56 @@ fn bare_plus_does_not_swallow_next_command() {
     unchanged("mlr -t cat +\nhead -n 5 foo\n");
     unchanged("mlr -t cat +\nsort foo\n");
     unchanged("mlr -t cat +\ncat foo\n");
+}
+
+/// The stderr line reported for a statement joined to an earlier one.
+///
+/// Args:
+///     row: 1-based row of the joined statement.
+///     host_row: 1-based row of the statement it was joined to.
+fn swallow_report(row: usize, host_row: usize) -> String {
+    format!(
+        "fmt-zsh-mlr: <stdin>:{row}: parsed as part of row {host_row} (tree-sitter-zsh bug); \
+         mlr chains there may be left unformatted\n"
+    )
+}
+
+#[test]
+fn newline_swallow_refused_and_reported() {
+    // tree-sitter-zsh joins the next statement into the host across the newline.
+    // Rewriting the host would move code between statements.
+    for (input, row) in [
+        // swallowed into the mlr command's arguments
+        ("a | b | mlr -t head -n 1\nprint done > o\n", 2),
+        // the escaped newline inside the host is not a swallow; the bare one is
+        ("a | b | mlr -t cat +\\\n    head -n 1\nx y > o\n", 3),
+        // swallowed into the mlr stage of a decompressor pipe
+        ("a | gzcat f.gz | mlr -t cat\nthen head -n 1 > o\n", 2),
+        // swallowed into a `file_redirect`; already unchanged, guards the report
+        ("a | b | c | d > o\nmlr -t cat then head -n 1 | y > p\n", 2),
+        // a `\` that ends a comment does not continue the line
+        ("a | b | mlr -t cat then head -n 1 # x \\\nprint done > o\n", 2),
+        ("a | b | c | d > o # x \\\nmlr -t cat then head -n 1 | y > p\n", 2),
+        // zsh reads `\` + CRLF as an escaped `\r`, not a line continuation
+        ("a | b | mlr -t cat then head -n 1 \\\r\nprint done > o\n", 2),
+        ("a | b | mlr -t cat then head -n 1\r\nprint done > o\r\n", 2),
+    ] {
+        assert_eq!(run(input), (input.to_string(), swallow_report(row, 1)), "\n--- input ---\n{input}");
+    }
+}
+
+#[test]
+fn newline_swallow_in_error_tree_refused_silently() {
+    let input = "a | b | mlr -t head -n 1\nprint done > o\n)\n";
+    assert_eq!(run(input), (input.to_string(), String::new()));
+}
+
+#[test]
+fn newline_swallow_into_redirect_keeps_mlr_formatting() {
+    // Only the `file_redirect` spans the newline, not the mlr command's own children.
+    let input = "a | b | c | mlr -t cat then head -n 1 > o\nx | y > p\n";
+    check(input, "a | b | c | mlr -t head -n 1 > o\nx | y > p\n");
+    assert_eq!(run(input).1, swallow_report(2, 1));
 }
 
 #[test]
