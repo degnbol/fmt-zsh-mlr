@@ -11,7 +11,8 @@ that and writes `mlr-table.json`.
 
 Two data sources:
 
-  config/miller/completion/   flag-name inventory only (flags.help for globals,
+  config/miller/completion/data/
+                              flag-name inventory only (flags.help for globals,
                               verb/*.help.opt for verbs). Never used to infer
                               arity -- the {…}-leading-bracket heuristic is wrong
                               for prose-bracket consuming flags.
@@ -47,7 +48,7 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
-COMPLETION = HERE.parent / "miller" / "completion"
+COMPLETION = HERE.parent / "miller" / "completion" / "data"
 OUT = HERE / "mlr-table.json"
 
 # A clean flag token: one or two leading dashes, then alnum, then alnum/dash.
