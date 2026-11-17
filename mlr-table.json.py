@@ -303,6 +303,7 @@ def check_noop_statements(cli_dir):
 
     def default(table, fmt):
         body = re.search(rf"var {table} = map\[string\]string\{{(.*?)\n\}}", separators, re.DOTALL)
+        assert body, f"{table} not found in separators.go"
         value = re.search(rf'^\s*"{fmt}":\s*("[^"]*")', body.group(1), re.MULTILINE)
         return value and value.group(1)
 
