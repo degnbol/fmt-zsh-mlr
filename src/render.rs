@@ -43,11 +43,11 @@ fn apply_combine(globals: &mut Vec<Global>, t: &Table) {
 
 /// Where a chain starts on its line.
 #[derive(Clone, Copy)]
-pub struct Place {
-    /// The on-screen column of the chain's first character.
+pub struct Place<'a> {
+    /// The number of characters before the chain on its line.
     pub col: usize,
-    /// The indentation of the line, in columns.
-    pub indent: usize,
+    /// The leading whitespace of the line.
+    pub indent: &'a str,
 }
 
 /// Render a chain.
@@ -57,7 +57,7 @@ pub struct Place {
 ///     head: The words before the global flags, written verbatim: `mlr`, or a
 ///         wrapper name and a separator (`w +`). Not part of the tokens.
 ///     place: Where `head` starts. `place.col` sets the width limit of the first
-///         line; continuation lines are indented 4 past `place.indent`.
+///         line. Continuation lines get `place.indent` plus 4 spaces.
 ///     t: The mlr table.
 ///
 /// Returns:
@@ -110,10 +110,15 @@ pub fn render(chain: &Chain, head: &str, place: Place, t: &Table) -> Rendered {
     };
 
     let oneline = format!("{} {}", head, segments.join(" + "));
-    let text = if place.col + oneline.chars().count() <= MAX_WIDTH {
+    // A nested chain can span lines; each line must fit.
+    let fits = oneline
+        .lines()
+        .enumerate()
+        .all(|(k, line)| if k == 0 { place.col } else { 0 } + line.chars().count() <= MAX_WIDTH);
+    let text = if fits {
         oneline
     } else {
-        let cont = " ".repeat(place.indent + 4);
+        let cont = format!("{}    ", place.indent);
         let tail = |k: usize| if k + 1 < segments.len() { " + \\" } else { "" };
         // A global flag carrying a value (`--from PATH`, `--ofmt FMT`, `--ifs …`)
         // earns the head its own line — that value is what makes the head long and

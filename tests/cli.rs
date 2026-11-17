@@ -29,11 +29,9 @@ fn fmt(input: &str) -> String {
     run(input).0
 }
 
-/// Assert the exact formatting AND that it is a fixed point (idempotent).
+/// Assert the exact formatting. The binary itself checks that it is a fixed point.
 fn check(input: &str, want: &str) {
-    let got = fmt(input);
-    assert_eq!(got, want, "\n--- input ---\n{input}");
-    assert_eq!(fmt(&got), got, "not idempotent for:\n{got}");
+    assert_eq!(fmt(input), want, "\n--- input ---\n{input}");
 }
 
 /// Assert the command is left byte-for-byte unchanged (refused).
@@ -447,6 +445,27 @@ fn nested_chain_in_formatted_chain() {
     check(
         "  x=$(mlr --icsv --otsv filter '$aaaaaaaaaaaa > 1000000' then cut -o -f name,value,category then head -n 10 x.csv)\n",
         "  x=$(mlr --c2t --from x.csv \\\n      filter '$aaaaaaaaaaaa > 1000000' + \\\n      cut -o -f name,value,category + \\\n      head -n 10)\n",
+    );
+    // The continuation lines repeat the line's indent: a tab stays a tab.
+    check(
+        "\tx=$(mlr --icsv --otsv filter '$aaaaaaaaaaaa > 1000000' then cut -o -f name,value,category then head -n 10 x.csv)\n",
+        "\tx=$(mlr --c2t --from x.csv \\\n\t    filter '$aaaaaaaaaaaa > 1000000' + \\\n\t    cut -o -f name,value,category + \\\n\t    head -n 10)\n",
+    );
+    // The outer chain is already formatted; only the nested one changes.
+    check(
+        "mlr -t --from y.tsv join -j k -f <(mlr --icsv --otsv cat x.csv) + head\n",
+        "mlr -t --from y.tsv join -j k -f <(mlr --c2t --from x.csv cat) + head\n",
+    );
+    // A nested chain in a decompressor pipe.
+    check(
+        "gzcat a.tsv.gz | mlr --tsv join -j k -f <(mlr --icsv --otsv cat x.csv) then head\n",
+        "mlr -t --from a.tsv.gz join -j k -f <(mlr --c2t --from x.csv cat) + head\n",
+    );
+    // Columns count characters, not bytes: `ø` is 2 bytes. The result is 78
+    // characters, so both chains fit.
+    check(
+        "mlr -t put '$x=\"øøøøa\"' + join -j k -f <(mlr -t --from x.tsv cat) y.tsv\n",
+        "mlr -t --from y.tsv put '$x=\"øøøøa\"' + join -j k -f <(mlr -t --from x.tsv cat)\n",
     );
 }
 

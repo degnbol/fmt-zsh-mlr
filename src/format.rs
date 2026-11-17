@@ -98,11 +98,20 @@ fn collect_args<'a>(frags: &[Node], src: &'a [u8]) -> Option<Vec<Tok<'a>>> {
     Some(args)
 }
 
-/// Where the byte at `start` sits on its line, counting one column per byte.
-fn place(src: &[u8], start: usize) -> Place {
+/// Find where a byte sits on its line.
+///
+/// Args:
+///     src: The source text.
+///     start: The byte offset in `src`, at a character boundary.
+///
+/// Returns:
+///     The number of characters before `start` on its line (a tab counts as
+///     one), and the leading whitespace of the line.
+fn place(src: &[u8], start: usize) -> Place<'_> {
     let line_start = src[..start].iter().rposition(|&b| b == b'\n').map_or(0, |p| p + 1);
-    let indent = src[line_start..start].iter().take_while(|&&b| b == b' ' || b == b'\t').count();
-    Place { col: start - line_start, indent }
+    let before = std::str::from_utf8(&src[line_start..start]).unwrap();
+    let indent = &before[..before.len() - before.trim_start_matches([' ', '\t']).len()];
+    Place { col: before.chars().count(), indent }
 }
 
 /// A byte range to overwrite with `text`.
@@ -351,17 +360,30 @@ fn visit(node: Node, src: &[u8], t: &Table, wrappers: &HashMap<&str, usize>, edi
     }
 }
 
-/// One formatting pass: rewrite every safely-formattable mlr chain in `src`. Of
-/// two chains where one is nested in the other (`mlr … -f <(mlr …)`), only the
-/// outer one changes; the next pass can change the nested one.
-pub fn format_pass(src: &str, t: &Table) -> String {
+/// Rewrite every mlr chain that is safe to format, in one pass.
+///
+/// If a chain is nested in another chain (`mlr … -f <(mlr …)`), only the outer
+/// chain changes. A second pass can change the nested chain. An edit that
+/// changes nothing is dropped, so that it does not block a nested edit.
+///
+/// Args:
+///     src: The zsh source.
+///     t: The mlr table.
+///
+/// Returns:
+///     The source with the rewritten chains, and whether `src` has a chain
+///     nested in another chain.
+pub fn format_pass(src: &str, t: &Table) -> (String, bool) {
     let tree = parser().parse(src, None).unwrap();
     let root = tree.root_node();
     let wrappers = mlr_wrappers(root, src.as_bytes(), t);
     let mut edits = Vec::new();
     visit(root, src.as_bytes(), t, &wrappers, &mut edits);
-    edits.retain(|e| src[e.start..e.end] != e.text);
     edits.sort_by_key(|e| (e.start, std::cmp::Reverse(e.end)));
+    // Edits are nested or disjoint, so an edit nests in another one if it
+    // starts before the previous edit ends.
+    let has_nested = edits.windows(2).any(|w| w[1].start < w[0].end);
+    edits.retain(|e| src[e.start..e.end] != e.text);
     let mut outermost: Vec<Edit> = Vec::new();
     for e in edits {
         if outermost.last().is_none_or(|prev| e.start >= prev.end) {
@@ -372,23 +394,37 @@ pub fn format_pass(src: &str, t: &Table) -> String {
     for e in outermost.into_iter().rev() {
         out.replace_range(e.start..e.end, &e.text);
     }
-    out
+    (out, has_nested)
 }
 
-/// Passes after which `format_source` gives up. Each level of nested chains
-/// takes about one pass.
+/// The maximum number of formatting passes. Each level of nested chains needs
+/// about one pass.
 const MAX_PASSES: usize = 8;
 
-/// Format `src`: repeat `format_pass` until the text stops changing. Returns None
-/// if it still changes after `MAX_PASSES` — a bug guard that leaves the file
-/// untouched.
+/// Format `src`. Repeat `format_pass` until the text stops changing. Only a pass
+/// whose input has nested chains can be followed by a pass that changes the
+/// text; without nesting, a second pass must be a no-op.
+///
+/// Args:
+///     src: The zsh source.
+///     t: The mlr table.
+///
+/// Returns:
+///     The formatted source. None if a pass changes the text that it must not
+///     change, or the text still changes after `MAX_PASSES` passes. This is a
+///     bug guard.
 pub fn format_source(src: &str, t: &Table) -> Option<String> {
     let mut text = src.to_string();
+    let mut may_change = true;
     for _ in 0..MAX_PASSES {
-        let next = format_pass(&text, t);
+        let (next, has_nested) = format_pass(&text, t);
         if next == text {
             return Some(text);
         }
+        if !may_change {
+            return None;
+        }
+        may_change = has_nested;
         text = next;
     }
     None
