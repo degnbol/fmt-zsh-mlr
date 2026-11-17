@@ -1,24 +1,38 @@
 //! Locate `mlr` invocations in zsh source, stitch `+\`-split chains, and splice
-//! canonical renderings back in — leaving everything else byte-for-byte.
+//! canonical renderings back in. Everything else stays byte-for-byte. A call of
+//! an mlr wrapper (a function that ends its one mlr chain with `"$@"`) that
+//! continues the chain with a separator gets canonical separators and line
+//! breaks.
 
 use crate::chain::{parse_chain, Tok};
 use crate::eliminate::{eliminate_dead_reorder, eliminate_dead_verbs};
-use crate::parse::{has_bare_newline_gap, parser};
+use crate::parse::{descendants, has_bare_newline_gap, parser};
 use crate::render::render_guarded;
 use crate::table::Table;
+use std::collections::HashMap;
 use tree_sitter::Node;
 
 fn node_text<'a>(node: Node, src: &'a [u8]) -> &'a str {
     node.utf8_text(src).unwrap()
 }
 
+/// The name of a `command` node.
+///
+/// Args:
+///     node: Any node.
+///     src: The source `node` was parsed from.
+///
+/// Returns:
+///     The name (`mlr` in `mlr -t cat`), or None if `node` is not a `command`.
+fn command_name<'a>(node: Node, src: &'a [u8]) -> Option<&'a str> {
+    if node.kind() != "command" {
+        return None;
+    }
+    node.child_by_field_name("name").or_else(|| node.child(0)).map(|n| node_text(n, src))
+}
+
 fn is_mlr_command(node: Node, src: &[u8]) -> bool {
-    node.kind() == "command"
-        && node
-            .child_by_field_name("name")
-            .or_else(|| node.child(0))
-            .map(|n| node_text(n, src) == "mlr")
-            .unwrap_or(false)
+    command_name(node, src) == Some("mlr")
 }
 
 /// A `+`-continued chain the grammar split across sibling `command` nodes reunites
@@ -35,15 +49,45 @@ fn is_continuation_fragment(node: Node, src: &[u8]) -> bool {
     ends_with_plus && src.get(node.end_byte()) == Some(&b'\\')
 }
 
-/// Argument tokens of a stitched chain: the first fragment minus its `mlr` head,
-/// then every child (verb name included) of each continuation fragment.
-fn collect_args<'a>(frags: &[Node], src: &'a [u8]) -> Vec<Tok<'a>> {
+/// The fragments of the `+\`-split chain that starts at `children[i]`.
+///
+/// Args:
+///     children: Sibling nodes; `children[i]` is a `command`.
+///     i: Index of the chain's first fragment.
+///     src: The source the nodes were parsed from.
+///
+/// Returns:
+///     `children[i..=j]`, where `children[j]` is the last fragment.
+fn stitch<'c, 't>(children: &'c [Node<'t>], i: usize, src: &[u8]) -> &'c [Node<'t>] {
+    let mut j = i;
+    while is_continuation_fragment(children[j], src)
+        && children.get(j + 1).is_some_and(|n| n.kind() == "command")
+    {
+        j += 1;
+    }
+    &children[i..=j]
+}
+
+/// Argument tokens of a `+\`-split chain.
+///
+/// Args:
+///     frags: The fragments of the chain, in source order.
+///     src: The source the nodes were parsed from.
+///
+/// Returns:
+///     The children of the first fragment minus its command name, then every
+///     child (verb name included) of each continuation fragment. None if a
+///     fragment spans two statements (`has_bare_newline_gap`).
+fn collect_args<'a>(frags: &[Node], src: &'a [u8]) -> Option<Vec<Tok<'a>>> {
+    if frags.iter().any(|f| has_bare_newline_gap(*f, src)) {
+        return None;
+    }
     let mut args = Vec::new();
     for (fi, frag) in frags.iter().enumerate() {
         let mut cursor = frag.walk();
         for (ci, child) in frag.children(&mut cursor).enumerate() {
             if fi == 0 && ci == 0 {
-                continue; // skip the `mlr` command_name of the first fragment
+                continue; // skip the command_name of the first fragment
             }
             // A continuation fragment's head is its verb, wrapped in a
             // `command_name` node; unwrap it to a bareword so the walk sees a verb.
@@ -51,7 +95,7 @@ fn collect_args<'a>(frags: &[Node], src: &'a [u8]) -> Vec<Tok<'a>> {
             args.push(Tok::classify(kind, node_text(child, src)));
         }
     }
-    args
+    Some(args)
 }
 
 fn indent_col(src: &[u8], start: usize) -> usize {
@@ -78,7 +122,7 @@ const DECOMPRESSORS: &[(&str, &[&str])] = &[("gzcat", &[]), ("gunzip", &["-c"]),
 /// `word` file ending in `.gz`. The command_name is child 0; the rest must match
 /// the decompressor's flag list, then the lone operand.
 fn decompressor_gz_operand<'a>(cmd: Node, src: &'a [u8]) -> Option<&'a str> {
-    let name = cmd.child_by_field_name("name").or_else(|| cmd.child(0)).map(|n| node_text(n, src))?;
+    let name = command_name(cmd, src)?;
     let flags = DECOMPRESSORS.iter().find(|(n, _)| *n == name).map(|(_, f)| *f)?;
 
     let mut cursor = cmd.walk();
@@ -118,12 +162,9 @@ fn gz_pipe_to_from(children: &[Node], src: &[u8], t: &Table) -> Option<(Edit, us
     if !is_mlr_command(mlr, src) {
         return None; // intervening stage, or mlr not the next stage
     }
-    if has_bare_newline_gap(mlr, src) {
-        return None; // the node spans two statements (parser bug)
-    }
     let file = decompressor_gz_operand(decomp, src)?;
 
-    let args = collect_args(&[mlr], src);
+    let args = collect_args(&[mlr], src)?;
     let mut chain = parse_chain(&args, t)?;
     if chain.globals.iter().any(|g| g.flag.text == "--from") || !chain.trailing.is_empty() {
         return None; // mlr already reads a file → rewriting would feed it both
@@ -137,14 +178,141 @@ fn gz_pipe_to_from(children: &[Node], src: &[u8], t: &Table) -> Option<(Edit, us
     original.push(file_tok);
     let mut removed = eliminate_dead_verbs(&mut chain);
     removed.extend(eliminate_dead_reorder(&mut chain));
-    let text = render_guarded(&chain, &original, &removed, indent_col(src, decomp.start_byte()), t)?;
+    let text = render_guarded(&chain, "mlr", &original, &removed, indent_col(src, decomp.start_byte()), t)?;
 
     Some((Edit { start: decomp.start_byte(), end: mlr.end_byte(), text }, mlr.id()))
 }
 
-/// Walk `node`'s children, collecting edits for every mlr chain found (recursing
-/// into non-mlr subtrees to catch chains nested in `$(...)`, functions, etc.).
-fn visit(node: Node, src: &[u8], t: &Table, edits: &mut Vec<Edit>) {
+/// The edit that renders an `mlr` chain.
+///
+/// Args:
+///     frags: The fragments of the chain, `mlr` first.
+///     src: The source the nodes were parsed from.
+///     t: The mlr table.
+///
+/// Returns:
+///     The edit, or None to leave the chain as it is.
+fn mlr_chain_edit(frags: &[Node], src: &[u8], t: &Table) -> Option<Edit> {
+    let args = collect_args(frags, src)?;
+    let mut chain = parse_chain(&args, t)?;
+    let mut removed = eliminate_dead_verbs(&mut chain);
+    removed.extend(eliminate_dead_reorder(&mut chain));
+    let start = frags[0].start_byte();
+    let text = render_guarded(&chain, "mlr", &args, &removed, indent_col(src, start), t)?;
+    Some(Edit { start, end: frags.last().unwrap().end_byte(), text })
+}
+
+/// The edit that renders a call that continues the chain of an mlr wrapper
+/// (`w then cut -f x`). Only separators and line breaks change: a `--from` move
+/// and a flag fold need the flags of the wrapper, and some dead verbs (`reorder`)
+/// need its verbs. The call shows neither.
+///
+/// Args:
+///     frags: The fragments of the call, the wrapper name first.
+///     src: The source the nodes were parsed from.
+///     t: The mlr table.
+///
+/// Returns:
+///     The edit, or None to leave the call as it is. None if the call does not
+///     start with a separator or gives global flags.
+fn wrapper_call_edit(frags: &[Node], src: &[u8], t: &Table) -> Option<Edit> {
+    let args = collect_args(frags, src)?;
+    let (sep, rest) = args.split_first()?;
+    if !sep.is_sep() {
+        return None;
+    }
+    let mut chain = parse_chain(rest, t)?;
+    if !chain.globals.is_empty() {
+        return None;
+    }
+    // Make the files verb arguments: render moves only trailing files to `--from`.
+    let files = std::mem::take(&mut chain.trailing);
+    chain.verbs.last_mut().unwrap().args.extend(files);
+    let head = format!("{} +", command_name(frags[0], src)?);
+    let start = frags[0].start_byte();
+    let text = render_guarded(&chain, &head, rest, &[], indent_col(src, start), t)?;
+    Some(Edit { start, end: frags.last().unwrap().end_byte(), text })
+}
+
+/// Whether a function body runs one mlr chain whose trailing files are exactly
+/// `"$@"`, and reads no other parameter: every other argument is a literal.
+///
+/// Args:
+///     body: The body of a `function_definition`.
+///     src: The source `body` was parsed from.
+///     t: The mlr table.
+///
+/// Returns:
+///     True if `body` is such a chain.
+fn is_mlr_chain_prefix(body: Node, src: &[u8], t: &Table) -> bool {
+    if body.kind() != "compound_statement" {
+        return false;
+    }
+    let statements: Vec<Node> = {
+        let mut cursor = body.walk();
+        body.named_children(&mut cursor).collect()
+    };
+    if !statements.first().is_some_and(|s| is_mlr_command(*s, src)) {
+        return false;
+    }
+    let frags = stitch(&statements, 0, src);
+    if frags.len() != statements.len() {
+        return false; // a second statement or a comment
+    }
+    let Some(args) = collect_args(frags, src) else {
+        return false;
+    };
+    let Some((_, before_last)) = args.split_last() else {
+        return false;
+    };
+    if before_last.iter().any(Tok::may_expand) {
+        return false;
+    }
+    parse_chain(&args, t).is_some_and(|chain| matches!(chain.trailing.as_slice(), [only] if only.text == "\"$@\""))
+}
+
+/// The mlr wrappers defined in a tree: functions whose body is one mlr chain
+/// that ends with `"$@"` and reads no other parameter. A name defined more than
+/// once is left out.
+///
+/// Args:
+///     root: The tree's root node.
+///     src: The source the tree was parsed from.
+///     t: The mlr table.
+///
+/// Returns:
+///     Wrapper name → end byte of its definition.
+fn mlr_wrappers<'a>(root: Node, src: &'a [u8], t: &Table) -> HashMap<&'a str, usize> {
+    let defs: Vec<Node> = descendants(root).into_iter().filter(|n| n.kind() == "function_definition").collect();
+    let names = |def: Node| -> Vec<&'a str> {
+        let mut cursor = def.walk();
+        def.children_by_field_name("name", &mut cursor).map(|n| node_text(n, src)).collect()
+    };
+    let mut n_defs: HashMap<&str, usize> = HashMap::new();
+    for def in &defs {
+        for name in names(*def) {
+            *n_defs.entry(name).or_default() += 1;
+        }
+    }
+    defs.into_iter()
+        .filter(|def| def.child_by_field_name("body").is_some_and(|body| is_mlr_chain_prefix(body, src, t)))
+        .flat_map(|def| names(def).into_iter().map(move |name| (name, def.end_byte())))
+        .filter(|(name, _)| n_defs[name] == 1)
+        .collect()
+}
+
+/// Walk `node`'s children, collecting edits for every mlr chain and wrapper call
+/// found (recursing into other subtrees to catch chains nested in `$(...)`,
+/// functions, etc.).
+///
+/// Args:
+///     node: Any node.
+///     src: The source `node` was parsed from.
+///     t: The mlr table.
+///     wrappers: Wrapper name → end byte of its definition. Calls that start
+///         before that byte are not formatted.
+///     edits: Receives the edits.
+fn visit(node: Node, src: &[u8], t: &Table, wrappers: &HashMap<&str, usize>, edits: &mut Vec<Edit>) {
     let children: Vec<Node> = {
         let mut cursor = node.walk();
         node.children(&mut cursor).collect()
@@ -161,32 +329,20 @@ fn visit(node: Node, src: &[u8], t: &Table, edits: &mut Vec<Edit>) {
     let mut i = 0;
     while i < children.len() {
         let c = children[i];
+        let frags = stitch(&children, i, src);
+        let is_wrapper_call = command_name(c, src)
+            .and_then(|name| wrappers.get(name))
+            .is_some_and(|&def_end| c.start_byte() >= def_end);
         if Some(c.id()) == skip_mlr {
             i += 1;
         } else if is_mlr_command(c, src) {
-            let mut frags = vec![c];
-            let mut j = i;
-            while is_continuation_fragment(*frags.last().unwrap(), src)
-                && children.get(j + 1).map(|n| n.kind() == "command").unwrap_or(false)
-            {
-                j += 1;
-                frags.push(children[j]);
-            }
-            let start = frags[0].start_byte();
-            let end = frags.last().unwrap().end_byte();
-            let args = collect_args(&frags, src);
-            let spans_statements = frags.iter().any(|f| has_bare_newline_gap(*f, src));
-            let chain = if spans_statements { None } else { parse_chain(&args, t) };
-            if let Some(mut chain) = chain {
-                let mut removed = eliminate_dead_verbs(&mut chain);
-                removed.extend(eliminate_dead_reorder(&mut chain));
-                if let Some(text) = render_guarded(&chain, &args, &removed, indent_col(src, start), t) {
-                    edits.push(Edit { start, end, text });
-                }
-            }
-            i = j + 1;
+            edits.extend(mlr_chain_edit(frags, src, t));
+            i += frags.len();
+        } else if let Some(edit) = is_wrapper_call.then(|| wrapper_call_edit(frags, src, t)).flatten() {
+            edits.push(edit);
+            i += frags.len();
         } else {
-            visit(c, src, t, edits);
+            visit(c, src, t, wrappers, edits);
             i += 1;
         }
     }
@@ -195,8 +351,10 @@ fn visit(node: Node, src: &[u8], t: &Table, edits: &mut Vec<Edit>) {
 /// One formatting pass: rewrite every safely-formattable mlr chain in `src`.
 pub fn format_pass(src: &str, t: &Table) -> String {
     let tree = parser().parse(src, None).unwrap();
+    let root = tree.root_node();
+    let wrappers = mlr_wrappers(root, src.as_bytes(), t);
     let mut edits = Vec::new();
-    visit(tree.root_node(), src.as_bytes(), t, &mut edits);
+    visit(root, src.as_bytes(), t, &wrappers, &mut edits);
     edits.sort_by_key(|e| std::cmp::Reverse(e.start));
     let mut out = src.to_string();
     for e in edits {

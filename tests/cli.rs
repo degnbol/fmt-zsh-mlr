@@ -479,6 +479,8 @@ fn format_wrapper_call() {
     for def in [
         "w() { mlr -t head \"$@\" | sort }\n",
         "w() { echo hi; mlr -t head \"$@\" }\n",
+        "w() {\n    # rows\n    mlr -t head \"$@\"\n}\n",
+        "w() { mlr -t head \"$@\" > out.tsv }\n",
         "w() { mlr -t head -n $1 \"$@\" }\n",
         "w() { mlr -t head $@ }\n",
         "w() { mlr -t grep \"$@\" }\n",

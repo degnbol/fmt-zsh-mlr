@@ -92,19 +92,28 @@ pub fn misparses(src: &str) -> Vec<Misparse> {
         return Vec::new();
     }
     let mut misparses = Vec::new();
-    let mut stack = vec![root];
-    while let Some(node) = stack.pop() {
+    for node in descendants(root) {
         if matches!(node.kind(), "command" | "file_redirect") {
             misparses.extend(children_after_bare_newline(node, src.as_bytes()).iter().map(|c| Misparse {
                 row: c.start_position().row + 1,
                 host_row: node.start_position().row + 1,
             }));
         }
-        let mut cursor = node.walk();
-        stack.extend(node.children(&mut cursor));
     }
     misparses.sort_by_key(|m| m.row);
     misparses
+}
+
+/// All nodes in the subtree of `root`, `root` included, in no set order.
+pub fn descendants<'t>(root: Node<'t>) -> Vec<Node<'t>> {
+    let mut nodes = Vec::new();
+    let mut stack = vec![root];
+    while let Some(node) = stack.pop() {
+        let mut cursor = node.walk();
+        stack.extend(node.children(&mut cursor));
+        nodes.push(node);
+    }
+    nodes
 }
 
 #[cfg(test)]

@@ -41,9 +41,19 @@ fn apply_combine(globals: &mut Vec<Global>, t: &Table) {
     }
 }
 
-/// Render a chain. `base_col` is the on-screen column of `mlr` (its indentation),
-/// used both for the width gate and for the hang indent of continuation lines.
-pub fn render(chain: &Chain, base_col: usize, t: &Table) -> Rendered {
+/// Render a chain.
+///
+/// Args:
+///     chain: The chain to render.
+///     head: The words before the global flags, written verbatim: `mlr`, or a
+///         wrapper name and a separator (`w +`). Not part of the tokens.
+///     base_col: The on-screen column of `head` (its indentation). Sets the width
+///         limit and the hang indent of continuation lines.
+///     t: The mlr table.
+///
+/// Returns:
+///     The text, and the tokens it contains.
+pub fn render(chain: &Chain, head: &str, base_col: usize, t: &Table) -> Rendered {
     let mut globals: Vec<Global> = chain
         .globals
         .iter()
@@ -85,9 +95,9 @@ pub fn render(chain: &Chain, base_col: usize, t: &Table) -> Rendered {
     }
 
     let head = if globals.is_empty() {
-        "mlr".to_string()
+        head.to_string()
     } else {
-        format!("mlr {}", globals.join(" "))
+        format!("{head} {}", globals.join(" "))
     };
 
     let oneline = format!("{} {}", head, segments.join(" + "));
@@ -159,14 +169,24 @@ fn normalized_bag(tokens: impl IntoIterator<Item = String>, t: &Table) -> Vec<St
 /// is preserved modulo the known alias map, once the tokens a rewrite pass
 /// declared it `removed` are credited to the after bag. On mismatch, return None
 /// (refuse).
+///
+/// Args:
+///     chain: The chain to render.
+///     head: The words before the global flags, written verbatim: `mlr`, or a
+///         wrapper name and a separator (`w +`). Not part of the tokens.
+///     original: The argument tokens of the source, without `head`.
+///     removed: The tokens that a rewrite pass removed from `chain`.
+///     base_col: The on-screen column of `head` (its indentation).
+///     t: The mlr table.
 pub fn render_guarded(
     chain: &Chain,
+    head: &str,
     original: &[Tok],
     removed: &[String],
     base_col: usize,
     t: &Table,
 ) -> Option<String> {
-    let rendered = render(chain, base_col, t);
+    let rendered = render(chain, head, base_col, t);
     let before = normalized_bag(original.iter().map(|tk| tk.text.to_string()), t);
     let after = normalized_bag(rendered.tokens.iter().cloned().chain(removed.iter().cloned()), t);
     (before == after).then_some(rendered.text)
