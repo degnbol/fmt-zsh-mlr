@@ -6,10 +6,11 @@ chain left-to-right it must know, per (context, flag), whether the flag consumes
 the following token (the *consumes-arg bit*), plus the verb list, how many
 positional operands each verb consumes before its trailing filename list (so
 genuine input files can be told from operands and moved to `--from`), the
-non-chain mode list, and the long->short rename map. This script derives all of
-that and writes `mlr-table.json`.
+non-chain mode list, the long->short rename map, and the flag-sequence folds
+with the flags that block each fold. This script derives all of that and writes
+`mlr-table.json`.
 
-Two data sources:
+Three data sources:
 
   config/miller/completion/data/
                               flag-name inventory only (flags.help for globals,
@@ -17,6 +18,9 @@ Two data sources:
                               arity -- the {…}-leading-bracket heuristic is wrong
                               for prose-bracket consuming flags.
   mlr itself (behavioral)     the consumes-arg bit, probed per (context, flag).
+  mlr Go source at the        the option writes of each global flag's parser
+  installed version's tag     (pkg/cli/option_parse.go), which prove each fold
+                              and give the flags that block it.
 
 Operand arity is NOT behaviorally probed -- a probe distinguishes only
 operand/no-operand, misses sub/gsub/ssub's two positionals, and misclassifies
@@ -40,6 +44,7 @@ mlr, no network).
 """
 import gzip
 import json
+import os
 import re
 import subprocess
 import sys
@@ -83,10 +88,32 @@ RENAME = {
     "--headerless-csv-input": "--hi",
 }
 
-# A flag *sequence* that collapses to a single short flag. `-N` == `--hi --ho`
-# (behaviorally verified). Kept separate from RENAME because it is a many->one
-# emission rewrite, not a token rename.
-COMBINE = {"-N": ["--hi", "--ho"]}
+# A flag *sequence* that collapses to a single short flag. Kept separate from
+# RENAME because it is a many->one emission rewrite, not a token rename. The
+# format pairs are the conversions to TSV and JSON in common use; any other
+# `--iX --oY` -> `--X2Y` needs only an entry here.
+COMBINE = {
+    "-N": ["--hi", "--ho"],
+    "--c2t": ["--icsv", "--otsv"],
+    "--j2t": ["--ijson", "--otsv"],
+    "--c2j": ["--icsv", "--ojson"],
+    "--t2j": ["--itsv", "--ojson"],
+}
+
+# Parser statements by which a fold may differ from its sequence. Each is a no-op
+# when no other flag writes the option, as each fold's guard ensures:
+# - `irsWasSpecified = true` skips the input format's default IRS, but the
+#   initial IRS "\n" is already the CSV/TSV default.
+# - `--otsv` sets `OFS = "\t"` and `ofsWasSpecified = true`; without them OFS
+#   takes the TSV default "\t". Not a no-op if .mlrrc sets ofs, which the
+#   formatter cannot see.
+NOOP_STATEMENTS = {
+    "options.ReaderOptions.irsWasSpecified = true",
+    'options.WriterOptions.OFS = "\\t"',
+    "options.WriterOptions.ofsWasSpecified = true",
+}
+
+MLR_REPO = "https://github.com/johnkerl/miller.git"
 
 # Positional operands each verb consumes before its trailing filename list, from
 # the mlr Go source (pkg/transformers/). Verbs absent from this map take 0 (a
@@ -199,6 +226,145 @@ def probe_gz_autodetect():
     return proc.stdout == "x,y\n1,2\n"
 
 
+def mlr_cli_source(version):
+    """Return mlr's pkg/cli source directory at a release tag.
+
+    Clones from GitHub on first use per version; later calls reuse the clone
+    cached under $XDG_CACHE_HOME/fmt-zsh-mlr/.
+
+    Args:
+        version: mlr version, e.g. '6.22.0'.
+
+    Returns:
+        Path of the clone's pkg/cli directory.
+
+    Raises:
+        subprocess.CalledProcessError: The clone fails, e.g. no tag `v{version}`.
+    """
+    cache = Path(os.environ.get("XDG_CACHE_HOME", Path.home() / ".cache")) / "fmt-zsh-mlr"
+    clone = cache / f"miller-v{version}"
+    if not clone.exists():
+        cache.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(dir=cache) as partial:
+            subprocess.run(
+                ["git", "-c", "advice.detachedHead=false", "clone", "--quiet", "--depth", "1",
+                 "--branch", f"v{version}", MLR_REPO, partial],
+                check=True,
+            )
+            Path(partial).rename(clone)
+    return clone / "pkg" / "cli"
+
+
+def parse_flag_parsers(src):
+    """Map each flag defined in mlr's option_parse.go to its parser's statements.
+
+    Args:
+        src: Text of pkg/cli/option_parse.go.
+
+    Returns:
+        {flag name or alt name: frozenset of the parser body's statements}, minus
+        comments, the argument-index advance and `return nil`. A `NoOpParse<n>`
+        parser gives an empty set. Absent: flags with any other named parser, and
+        flags whose inline parser assigns no option, as mlr's main() handles
+        their effect (`-s` argsfile, `-P` profile).
+    """
+    boilerplate = {"*pargi += 1", "*pargi += 2", "return nil"}
+    parsers = {}
+    for block in re.split(r"\n\t\t\{\n", src):
+        name = re.search(r'^\t\t\tname:\s*"([^"]+)"', block, re.MULTILINE)
+        alts = re.search(r"^\t\t\taltNames:\s*\[\]string\{([^}]*)\}", block, re.MULTILINE)
+        inline = re.search(r"parser: func\([^)]*\) error \{\n(.*?)\n\t\t\t\},", block, re.DOTALL)
+        named = re.search(r"^\t\t\tparser:\s*NoOpParse\d+,", block, re.MULTILINE)
+        if not name or not (inline or named):
+            continue
+        lines = inline.group(1).splitlines() if inline else []
+        statements = frozenset(
+            s for s in map(str.strip, lines) if s and not s.startswith("//") and s not in boilerplate
+        )
+        if inline and not written_options(statements):
+            continue
+        for flag in [name.group(1), *re.findall(r'"([^"]+)"', alts.group(1) if alts else "")]:
+            parsers[flag] = statements
+    return parsers
+
+
+def check_noop_statements(cli_dir):
+    """Assert the mlr defaults that make NOOP_STATEMENTS no-ops.
+
+    Args:
+        cli_dir: mlr's pkg/cli source directory.
+
+    Raises:
+        AssertionError: The initial IRS, the CSV/TSV default RS, or the TSV
+            default FS is not what NOOP_STATEMENTS relies on.
+    """
+    types = (cli_dir / "option_types.go").read_text()
+    separators = (cli_dir / "separators.go").read_text()
+
+    def default(table, fmt):
+        body = re.search(rf"var {table} = map\[string\]string\{{(.*?)\n\}}", separators, re.DOTALL)
+        value = re.search(rf'^\s*"{fmt}":\s*("[^"]*")', body.group(1), re.MULTILINE)
+        return value and value.group(1)
+
+    initial_irs = re.findall(r'^\s*IRS:\s*("[^"]*"),', types, re.MULTILINE)
+    assert initial_irs == ['"\\n"'], f"initial IRS: {initial_irs}"
+    for fmt in ("csv", "tsv"):
+        assert default("defaultRSes", fmt) == '"\\n"', f"default RS for {fmt}"
+    assert default("defaultFSes", "tsv") == '"\\t"', "default FS for tsv"
+
+
+def written_options(statements):
+    """Return the option fields that Go parser statements assign.
+
+    Args:
+        statements: Go statements, e.g. `options.WriterOptions.OFS = "\\t"`.
+
+    Returns:
+        Assigned field names, e.g. {'OFS'}.
+    """
+    return {m for s in statements for m in re.findall(r"Options\.(\w+)\s*=", s)}
+
+
+def combine_guards(parsers, global_flags):
+    """Prove each COMBINE fold and return the flags that block it.
+
+    A fold `short` == `seq` is exact when no other flag on the command line writes
+    an option that `short` or `seq` write: flag order then does not matter, and
+    the statements by which `short` differs from `seq` are no-ops
+    (NOOP_STATEMENTS).
+
+    Args:
+        parsers: {flag: statements of the flag's mlr parser}.
+        global_flags: Global flag names of this mlr version. Flags absent from
+            `parsers` block every fold, as their writes are unknown.
+
+    Returns:
+        {short: sorted global flags that block the fold}. The fold's own flags
+        are included, so a repeated one blocks it.
+
+    Raises:
+        AssertionError: A fold flag is missing from `parsers`, two flags of `seq`
+            write the same option, or `short` and `seq` differ by a statement
+            outside NOOP_STATEMENTS.
+    """
+    guards = {}
+    for short, seq in COMBINE.items():
+        missing = {short, *seq} - parsers.keys()
+        assert not missing, f"fold flags not found in mlr source: {sorted(missing)}"
+        member_options = [written_options(parsers[f]) for f in seq]
+        assert sum(map(len, member_options)) == len(set().union(*member_options)), (
+            f"{' '.join(seq)} write a shared option, so their order matters"
+        )
+        seq_statements = frozenset().union(*(parsers[f] for f in seq))
+        diff = parsers[short] ^ seq_statements
+        assert diff <= NOOP_STATEMENTS, f"{short} != {' '.join(seq)}: {sorted(diff)}"
+        options = written_options(parsers[short] | seq_statements)
+        guards[short] = sorted(
+            f for f in global_flags if f not in parsers or written_options(parsers[f]) & options
+        )
+    return guards
+
+
 def probe_all(global_flags, verb_flags):
     """Probe every (context, flag) concurrently.
 
@@ -251,6 +417,10 @@ def generate():
     verb_flags = enumerate_verb_flags()
     check_rename_integrity(global_flags)
     check_operand_arity_integrity(verb_flags)
+    version = mlr_version()
+    cli_dir = mlr_cli_source(version.split()[-1])
+    check_noop_statements(cli_dir)
+    guards = combine_guards(parse_flag_parsers((cli_dir / "option_parse.go").read_text()), global_flags)
 
     globals_out, verbs_out, inconclusive = probe_all(global_flags, verb_flags)
     if inconclusive:
@@ -258,12 +428,13 @@ def generate():
               f"will be refused): {inconclusive}", file=sys.stderr)
 
     table = {
-        "mlr_version": mlr_version(),
+        "mlr_version": version,
         "note": "Generated by gen-table.py; regenerate on mlr version bump.",
         "gz_autodetect": probe_gz_autodetect(),
         "non_chain_modes": NON_CHAIN_MODES,
         "rename": RENAME,
         "combine": COMBINE,
+        "combine_guard": guards,
         "operand_arity": dict(sorted(OPERAND_ARITY.items())),
         "global_flags": dict(sorted(globals_out.items())),
         "verb_flags": {v: dict(sorted(f.items())) for v, f in sorted(verbs_out.items())},
@@ -292,6 +463,23 @@ def selftest():
         assert got == want, f"parse_flag_names({line!r}) = {got}, want {want}"
 
     check_rename_integrity(enumerate_global_flags())
+
+    go = (
+        '\n\t\t{\n\t\t\tname: "--icsv",\n\t\t\thelp: "x",\n'
+        "\t\t\tparser: func(args []string, argc int, pargi *int, options *TOptions) error {\n"
+        '\t\t\t\t// comment\n'
+        '\t\t\t\toptions.ReaderOptions.InputFileFormat = "csv"\n\t\t\t\t*pargi += 1\n\t\t\t\treturn nil\n\t\t\t},\n\t\t},\n'
+        '\n\t\t{\n\t\t\tname: "-s",\n'
+        "\t\t\tparser: func(args []string, argc int, pargi *int, options *TOptions) error {\n"
+        "\t\t\t\t// Already handled in main()\n\t\t\t\t*pargi += 2\n\t\t\t\treturn nil\n\t\t\t},\n\t\t},\n"
+        '\n\t\t{\n\t\t\tname:     "--jsonx",\n\t\t\taltNames: []string{"--jx"},\n\t\t\tparser:   NoOpParse1,\n\t\t},\n'
+    )
+    assert parse_flag_parsers(go) == {
+        "--icsv": {'options.ReaderOptions.InputFileFormat = "csv"'},
+        "--jsonx": frozenset(),
+        "--jx": frozenset(),
+    }, parse_flag_parsers(go)
+    assert written_options({"options.WriterOptions.OFS = \"\\t\"", "x := 1"}) == {"OFS"}
 
     verb_flags = enumerate_verb_flags()
     check_operand_arity_integrity(verb_flags)

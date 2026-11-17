@@ -125,7 +125,7 @@ fn gz_pipe_to_from(children: &[Node], src: &[u8], t: &Table) -> Option<(Edit, us
 
     let args = collect_args(&[mlr], src);
     let mut chain = parse_chain(&args, t)?;
-    if chain.globals.iter().any(|g| g.text == "--from") || !chain.trailing.is_empty() {
+    if chain.globals.iter().any(|g| g.flag.text == "--from") || !chain.trailing.is_empty() {
         return None; // mlr already reads a file → rewriting would feed it both
     }
 

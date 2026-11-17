@@ -63,6 +63,30 @@ fn headerless_combine() {
 }
 
 #[test]
+fn format_pair_combine() {
+    check("mlr --icsv --otsv cat a.csv\n", "mlr --c2t --from a.csv cat\n");
+    check("mlr --ijson --otsv head then tac\n", "mlr --j2t head + tac\n");
+    check("mlr --ojson --icsv --hi cat\n", "mlr --c2j --hi cat\n");
+    check("mlr --itsv --ojson cat\n", "mlr --t2j cat\n");
+    // Another flag writing a format or separator option makes the pair differ
+    // from its fold (`--j2t` leaves an earlier `--ofs` in place, `--otsv` resets it).
+    check("mlr --ofs ';' --ijson --otsv head then tac\n", "mlr --ofs ';' --ijson --otsv head + tac\n");
+    check("mlr --ofs=';' --ijson --otsv head then tac\n", "mlr --ofs=';' --ijson --otsv head + tac\n");
+    check("mlr --icsv --otsv --ojson head then tac\n", "mlr --icsv --otsv --ojson head + tac\n");
+    check("mlr --icsv --icsv --otsv head then tac\n", "mlr --icsv --icsv --otsv head + tac\n");
+    check("mlr --csv --otsv head then tac\n", "mlr -c --otsv head + tac\n");
+    // The fold takes the first flag's place; flags that write other options stay.
+    check("mlr --icsv --ifs ';' --otsv cat\n", "mlr --c2t --ifs ';' cat\n");
+    check("mlr --hi --icsv --ho --otsv cat\n", "mlr -N --c2t cat\n");
+}
+
+#[test]
+fn flag_values_are_not_flags() {
+    check("mlr --from --icsv --otsv head then tac\n", "mlr --from --icsv --otsv head + tac\n");
+    check("mlr --from --csv head then tac\n", "mlr --from --csv head + tac\n");
+}
+
+#[test]
 fn reflow_is_width_gated() {
     // Short chain stays inline.
     check(

@@ -19,23 +19,36 @@ fn canon_global(text: &str, t: &Table) -> String {
     t.rename.get(text).cloned().unwrap_or_else(|| text.to_string())
 }
 
-/// Fold flag sequences into their single-flag equivalent (`--hi --ho` → `-N`).
-fn apply_combine(flags: &mut Vec<String>, t: &Table) {
+/// A global flag and its consumed value, if any.
+type Global = (String, Option<String>);
+
+/// Fold flag sequences into their single-flag equivalent (`--hi --ho` → `-N`,
+/// `--icsv --otsv` → `--c2t`) at the sequence's first position, unless another
+/// flag blocks the fold. Sequence flags take no value.
+fn apply_combine(globals: &mut Vec<Global>, t: &Table) {
     for (short, seq) in &t.combine {
-        if seq.iter().all(|s| flags.contains(s)) {
-            for s in seq {
-                let at = flags.iter().position(|f| f == s).unwrap();
-                flags.remove(at);
-            }
-            flags.push(short.clone());
+        let position = |s: &String| globals.iter().position(|(f, v)| f == s && v.is_none());
+        let Some(at) = seq.iter().map(position).collect::<Option<Vec<_>>>() else {
+            continue;
+        };
+        let rest: Vec<Global> =
+            globals.iter().enumerate().filter(|(i, _)| !at.contains(i)).map(|(_, g)| g.clone()).collect();
+        if rest.iter().any(|(f, _)| t.blocks_combine(short, f)) {
+            continue;
         }
+        *globals = rest;
+        globals.insert(*at.iter().min().unwrap(), (short.clone(), None));
     }
 }
 
 /// Render a chain. `base_col` is the on-screen column of `mlr` (its indentation),
 /// used both for the width gate and for the hang indent of continuation lines.
 pub fn render(chain: &Chain, base_col: usize, t: &Table) -> Rendered {
-    let mut globals: Vec<String> = chain.globals.iter().map(|tk| canon_global(tk.text, t)).collect();
+    let mut globals: Vec<Global> = chain
+        .globals
+        .iter()
+        .map(|g| (canon_global(g.flag.text, t), g.value.map(|v| v.text.to_string())))
+        .collect();
     apply_combine(&mut globals, t);
 
     // Move a single bare-literal trailing file into --from. The parse walk has
@@ -43,14 +56,17 @@ pub fn render(chain: &Chain, base_col: usize, t: &Table) -> Rendered {
     // `trailing` is an input file; guard only on it being a single bare literal
     // with no --from already present (avoid emitting a second one).
     let mut trailing: Vec<String> = chain.trailing.iter().map(|tk| tk.text.to_string()).collect();
-    let has_from = globals.iter().any(|g| g == "--from");
+    let has_from = globals.iter().any(|(f, _)| f == "--from");
     if let [only] = chain.trailing.as_slice() {
         if only.is_literal_file() && !has_from {
-            globals.push("--from".into());
-            globals.push(only.text.into());
+            globals.push(("--from".into(), Some(only.text.into())));
             trailing.clear();
         }
     }
+    // A value-carrying flag (`--from PATH`, `--ifs …`, `--name=value`).
+    let carries_value = |(f, v): &Global| v.is_some() || (f.starts_with("--") && f.contains('='));
+    let head_carries_value = globals.iter().any(carries_value);
+    let globals: Vec<String> = globals.into_iter().flat_map(|(f, v)| std::iter::once(f).chain(v)).collect();
 
     // Per-verb line content: verb name + its args (verbatim; rename is global-only).
     let mut segments: Vec<String> = chain
@@ -87,10 +103,6 @@ pub fn render(chain: &Chain, base_col: usize, t: &Table) -> Rendered {
         // line is pointless churn. A single-verb chain of that shape therefore stays a
         // one-liner — an inherent overflow we leave alone rather than break at a seam
         // that saves nothing.
-        let head_carries_value = globals.iter().any(|g| match g.split_once('=') {
-            Some(_) => g.starts_with("--"),                 // --name=value, inline value
-            None => t.global_consumes(g) == Some(true),     // --name <value>, flag only
-        });
         let mut lines = Vec::new();
         let first_cont = if head_carries_value {
             lines.push(format!("{head} \\"));

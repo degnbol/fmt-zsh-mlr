@@ -60,8 +60,15 @@ pub struct Verb<'a> {
     pub args: Vec<Tok<'a>>,
 }
 
+/// A global flag and the value token it consumes, if any.
+#[derive(Clone, Copy)]
+pub struct Global<'a> {
+    pub flag: Tok<'a>,
+    pub value: Option<Tok<'a>>,
+}
+
 pub struct Chain<'a> {
-    pub globals: Vec<Tok<'a>>,
+    pub globals: Vec<Global<'a>>,
     pub verbs: Vec<Verb<'a>>,
     pub trailing: Vec<Tok<'a>>,
 }
@@ -117,12 +124,15 @@ pub fn parse_chain<'a>(args: &[Tok<'a>], t: &Table) -> Option<Chain<'a>> {
                 return None; // --version / --usage etc.
             }
             let consumes = flag_consumes(t, None, a)?;
-            globals.push(*a);
             i += 1;
-            if consumes {
-                globals.push(*args.get(i)?);
+            let value = if consumes {
+                let v = *args.get(i)?;
                 i += 1;
-            }
+                Some(v)
+            } else {
+                None
+            };
+            globals.push(Global { flag: *a, value });
         } else {
             let verb = accept_verb(t, a)?;
             i += 1;
