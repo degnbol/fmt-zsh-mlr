@@ -13,7 +13,9 @@ pub enum TokKind {
     Word,
     /// A `--flag=...` where the value is quoted (tree-sitter `concatenation`): self-contained.
     FlagConcat,
-    /// Anything else — quoted DSL body, glob, `$var`, `$(...)`: an opaque value.
+    /// A quoted string the shell does not expand (`'…'`, `$'…'`), e.g. a DSL body.
+    Literal,
+    /// Anything else — `"…"`, glob, `$var`, `$(...)`: an opaque value.
     Opaque,
 }
 
@@ -28,6 +30,7 @@ impl<'a> Tok<'a> {
         let kind = match node_kind {
             "word" => TokKind::Word,
             "concatenation" if text.starts_with('-') => TokKind::FlagConcat,
+            "raw_string" | "ansi_c_string" => TokKind::Literal,
             _ => TokKind::Opaque,
         };
         Tok { text, kind }
@@ -43,6 +46,14 @@ impl<'a> Tok<'a> {
     /// A chain separator: an unquoted `then` or `+`.
     pub fn is_sep(&self) -> bool {
         matches!(self.kind, TokKind::Word) && (self.text == "then" || self.text == "+")
+    }
+
+    /// Whether the shell may turn this token into several words, a flag, or no
+    /// word: anything but a bareword or a non-expanding quoted string (`"$@"`,
+    /// `$=x`, `{-a,-b}`, a glob that can match a file named `-n`). Conservative:
+    /// `"text"` or a `--flag=value` concatenation also counts.
+    pub fn may_expand(&self) -> bool {
+        !matches!(self.kind, TokKind::Word | TokKind::Literal)
     }
 
     /// A single bare literal filename — the only shape safely movable to `--from`.
@@ -94,7 +105,7 @@ fn flag_consumes(t: &Table, verb: Option<&str>, a: &Tok) -> Option<bool> {
             Some(v) => t.verb_consumes(v, a.text),
             None => t.global_consumes(a.text),
         },
-        TokKind::Opaque => None,
+        TokKind::Literal | TokKind::Opaque => None,
     }
 }
 

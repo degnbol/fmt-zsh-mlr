@@ -156,8 +156,8 @@ fn dead_cat() {
     check("mlr -t cat data.tsv\n", "mlr -t --from data.tsv cat\n");
     // All-cats — keep one, move file.
     check("mlr -t cat + cat data.tsv\n", "mlr -t --from data.tsv cat\n");
-    // Non-movable trailing re-attaches to the survivor.
-    check("mlr -t uniq -a + cat raw/*.tsv\n", "mlr -t uniq -a raw/*.tsv\n");
+    // A glob may expand to flags of the last verb, so its cat is kept.
+    check("mlr -t uniq -a + cat raw/*.tsv\n", "mlr -t uniq -a + cat raw/*.tsv\n");
 }
 
 #[test]
@@ -203,6 +203,21 @@ fn dead_reorder() {
     // Strict adjacency — intervening verb blocks elimination.
     check("mlr -t reorder -f c,b + sort -nr a + uniq -g a,b,c f.tsv\n",
           "mlr -t --from f.tsv reorder -f c,b + sort -nr a + uniq -g a,b,c\n");
+}
+
+#[test]
+fn expansion_can_carry_verb_flags() {
+    // `"$@"`, `$opts`, a glob or a brace can expand to flags of the verb that
+    // holds it (`w -n f`), so that verb is not dead and imposes nothing.
+    unchanged("w() { mlr -t sort -f a + cat \"$@\" }\n");
+    unchanged("mlr -t sort -f a + cat $opts\n");
+    unchanged("mlr -t reorder -f b + uniq -g a $(args)\n");
+    unchanged("w() { mlr -t reorder -f b + uniq -g \"$@\" + sort -f a }\n");
+    unchanged("mlr -t reorder -f b + uniq -g a,b {-a,-c} + sort -f a\n");
+    // Single-quoted strings do not expand.
+    check("mlr -t reorder -f b + uniq -g 'a,b' f.tsv\n", "mlr -t --from f.tsv uniq -g 'a,b'\n");
+    // A dead verb that is not last still goes.
+    check("w() { mlr -t cat + sort -f a \"$@\" }\n", "w() { mlr -t sort -f a \"$@\" }\n");
 }
 
 #[test]
@@ -419,6 +434,60 @@ fn gz_pipe_refuses() {
         "gzcat a.tsv.gz | mlr -t cat b.tsv\n",
         "gzcat a.tsv.gz | mlr -t --from b.tsv cat\n",
     );
+}
+
+#[test]
+fn format_wrapper_call() {
+    const W: &str = "w() { mlr -t head \"$@\" }\n";
+    let check_after = |call: &str, want: &str| check(&format!("{W}{call}"), &format!("{W}{want}"));
+    let unchanged_after = |call: &str| unchanged(&format!("{W}{call}"));
+
+    check_after("w then filter '$x>1' then cut -f x\n", "w + filter '$x>1' + cut -f x\n");
+    check_after(
+        "w then filter '$value > 1000' then cut -o -f name,value,category then sort -nr value then head -n 10\n",
+        "w + filter '$value > 1000' + \\\n    cut -o -f name,value,category + \\\n    sort -nr value + \\\n    head -n 10\n",
+    );
+    // No `--from` move and no dead-verb elimination: both need the wrapper's flags.
+    check_after("w then cut -f x data.tsv\n", "w + cut -f x data.tsv\n");
+    check_after("w then cat then head\n", "w + cat + head\n");
+    // A call that is a chain of its own continues over `+\`.
+    check_after("w + cat +\\\n  head\n", "w + cat + head\n");
+    // Global flags in the call are refused.
+    unchanged_after("w then -n 2 cat\n");
+    // No leading separator.
+    unchanged_after("w data.tsv\n");
+    // The call is not formatted, but a chain in its arguments is.
+    check_after(
+        "w x.tsv <(mlr --icsv --otsv cat x.csv)\n",
+        "w x.tsv <(mlr --c2t --from x.csv cat)\n",
+    );
+
+    let call = "w then cat then head\n";
+    let formatted = "w + cat + head\n";
+    for def in [
+        "w() { mlr -c filter '$x>1' \"$@\" }\n",
+        "function w { mlr --ifs $' ' -t head \"$@\" }\n",
+    ] {
+        check(&format!("{def}{call}"), &format!("{def}{formatted}"));
+    }
+    // tree-sitter-zsh parses a body split with `+\` as two commands.
+    check(
+        &format!("w() {{\n    mlr -t filter '$x>1' +\\\n        head \"$@\"\n}}\n{call}"),
+        &format!("w() {{\n    mlr -t filter '$x>1' + head \"$@\"\n}}\n{formatted}"),
+    );
+    unchanged(&format!("{call}{W}"));
+    for def in [
+        "w() { mlr -t head \"$@\" | sort }\n",
+        "w() { echo hi; mlr -t head \"$@\" }\n",
+        "w() { mlr -t head -n $1 \"$@\" }\n",
+        "w() { mlr -t head $@ }\n",
+        "w() { mlr -t grep \"$@\" }\n",
+        "w() { mlr -t cut -f \"$@\" }\n",
+        "w() { mlr -t cat a.tsv \"$@\" }\n",
+        "w() { mlr -t head \"$@\" }\nw() { mlr -t cat \"$@\" }\n",
+    ] {
+        unchanged(&format!("{def}{call}"));
+    }
 }
 
 #[test]
