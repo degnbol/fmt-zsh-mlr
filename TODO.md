@@ -14,8 +14,9 @@ byte-identical stdout on **correct** input; malformed calls are not owed identit
 - **The check is preserved, not weakened.** Each rule declares the exact tokens it
   removes; `render_guarded` then verifies `after + removed == before`, so an
   accidental drop/add of any *other* token still aborts the rewrite. The
-  `format_source` idempotence check independently confirms the pass reached a
-  fixpoint (which also covers multiple eliminations in one chain). No new guard.
+  `format_source` fixpoint check independently confirms that repeated passes
+  stop changing the text (which also covers multiple eliminations in one chain).
+  No new guard.
 
 ## Safety model: proven-terminator allowlist
 

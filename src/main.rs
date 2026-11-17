@@ -38,7 +38,7 @@ fn format_or_report(src: &str, name: &str, t: &Table) -> Option<String> {
     match format_source(src, t) {
         Some(out) => Some(out),
         None => {
-            eprintln!("fmt-zsh-mlr: {name}: formatting is not idempotent, left unchanged (please report)");
+            eprintln!("fmt-zsh-mlr: {name}: formatting does not reach a fixed point, left unchanged (please report)");
             None
         }
     }

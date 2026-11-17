@@ -437,6 +437,20 @@ fn gz_pipe_refuses() {
 }
 
 #[test]
+fn nested_chain_in_formatted_chain() {
+    check(
+        "mlr --icsv --otsv join -j k -f <(mlr --icsv --otsv cat x.csv) then head y.csv\n",
+        "mlr --c2t --from y.csv join -j k -f <(mlr --c2t --from x.csv cat) + head\n",
+    );
+    // A chain that starts in the middle of a line: its continuation lines are
+    // indented 4 past the line's indent.
+    check(
+        "  x=$(mlr --icsv --otsv filter '$aaaaaaaaaaaa > 1000000' then cut -o -f name,value,category then head -n 10 x.csv)\n",
+        "  x=$(mlr --c2t --from x.csv \\\n      filter '$aaaaaaaaaaaa > 1000000' + \\\n      cut -o -f name,value,category + \\\n      head -n 10)\n",
+    );
+}
+
+#[test]
 fn format_wrapper_call() {
     const W: &str = "w() { mlr -t head \"$@\" }\n";
     let check_after = |call: &str, want: &str| check(&format!("{W}{call}"), &format!("{W}{want}"));
@@ -456,10 +470,14 @@ fn format_wrapper_call() {
     unchanged_after("w then -n 2 cat\n");
     // No leading separator.
     unchanged_after("w data.tsv\n");
-    // The call is not formatted, but a chain in its arguments is.
+    // A chain in the arguments of a call is formatted, whether the call is or not.
     check_after(
         "w x.tsv <(mlr --icsv --otsv cat x.csv)\n",
         "w x.tsv <(mlr --c2t --from x.csv cat)\n",
+    );
+    check_after(
+        "w then join -j k -f <(w then cat) then cat\n",
+        "w + join -j k -f <(w + cat) + cat\n",
     );
 
     let call = "w then cat then head\n";

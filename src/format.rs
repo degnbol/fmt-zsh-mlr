@@ -7,7 +7,7 @@
 use crate::chain::{parse_chain, Tok};
 use crate::eliminate::{eliminate_dead_reorder, eliminate_dead_verbs};
 use crate::parse::{descendants, has_bare_newline_gap, parser};
-use crate::render::render_guarded;
+use crate::render::{render_guarded, Place};
 use crate::table::Table;
 use std::collections::HashMap;
 use tree_sitter::Node;
@@ -98,11 +98,11 @@ fn collect_args<'a>(frags: &[Node], src: &'a [u8]) -> Option<Vec<Tok<'a>>> {
     Some(args)
 }
 
-fn indent_col(src: &[u8], start: usize) -> usize {
-    match src[..start].iter().rposition(|&b| b == b'\n') {
-        Some(p) => start - p - 1,
-        None => start,
-    }
+/// Where the byte at `start` sits on its line, counting one column per byte.
+fn place(src: &[u8], start: usize) -> Place {
+    let line_start = src[..start].iter().rposition(|&b| b == b'\n').map_or(0, |p| p + 1);
+    let indent = src[line_start..start].iter().take_while(|&&b| b == b' ' || b == b'\t').count();
+    Place { col: start - line_start, indent }
 }
 
 /// A byte range to overwrite with `text`.
@@ -178,7 +178,7 @@ fn gz_pipe_to_from(children: &[Node], src: &[u8], t: &Table) -> Option<(Edit, us
     original.push(file_tok);
     let mut removed = eliminate_dead_verbs(&mut chain);
     removed.extend(eliminate_dead_reorder(&mut chain));
-    let text = render_guarded(&chain, "mlr", &original, &removed, indent_col(src, decomp.start_byte()), t)?;
+    let text = render_guarded(&chain, "mlr", &original, &removed, place(src, decomp.start_byte()), t)?;
 
     Some((Edit { start: decomp.start_byte(), end: mlr.end_byte(), text }, mlr.id()))
 }
@@ -198,7 +198,7 @@ fn mlr_chain_edit(frags: &[Node], src: &[u8], t: &Table) -> Option<Edit> {
     let mut removed = eliminate_dead_verbs(&mut chain);
     removed.extend(eliminate_dead_reorder(&mut chain));
     let start = frags[0].start_byte();
-    let text = render_guarded(&chain, "mlr", &args, &removed, indent_col(src, start), t)?;
+    let text = render_guarded(&chain, "mlr", &args, &removed, place(src, start), t)?;
     Some(Edit { start, end: frags.last().unwrap().end_byte(), text })
 }
 
@@ -230,7 +230,7 @@ fn wrapper_call_edit(frags: &[Node], src: &[u8], t: &Table) -> Option<Edit> {
     chain.verbs.last_mut().unwrap().args.extend(files);
     let head = format!("{} +", command_name(frags[0], src)?);
     let start = frags[0].start_byte();
-    let text = render_guarded(&chain, &head, rest, &[], indent_col(src, start), t)?;
+    let text = render_guarded(&chain, &head, rest, &[], place(src, start), t)?;
     Some(Edit { start, end: frags.last().unwrap().end_byte(), text })
 }
 
@@ -333,39 +333,63 @@ fn visit(node: Node, src: &[u8], t: &Table, wrappers: &HashMap<&str, usize>, edi
         let is_wrapper_call = command_name(c, src)
             .and_then(|name| wrappers.get(name))
             .is_some_and(|&def_end| c.start_byte() >= def_end);
-        if Some(c.id()) == skip_mlr {
-            i += 1;
+        let consumed = if Some(c.id()) == skip_mlr {
+            &children[i..=i]
         } else if is_mlr_command(c, src) {
             edits.extend(mlr_chain_edit(frags, src, t));
-            i += frags.len();
+            frags
         } else if let Some(edit) = is_wrapper_call.then(|| wrapper_call_edit(frags, src, t)).flatten() {
             edits.push(edit);
-            i += frags.len();
+            frags
         } else {
-            visit(c, src, t, wrappers, edits);
-            i += 1;
+            &children[i..=i]
+        };
+        for n in consumed {
+            visit(*n, src, t, wrappers, edits);
         }
+        i += consumed.len();
     }
 }
 
-/// One formatting pass: rewrite every safely-formattable mlr chain in `src`.
+/// One formatting pass: rewrite every safely-formattable mlr chain in `src`. Of
+/// two chains where one is nested in the other (`mlr … -f <(mlr …)`), only the
+/// outer one changes; the next pass can change the nested one.
 pub fn format_pass(src: &str, t: &Table) -> String {
     let tree = parser().parse(src, None).unwrap();
     let root = tree.root_node();
     let wrappers = mlr_wrappers(root, src.as_bytes(), t);
     let mut edits = Vec::new();
     visit(root, src.as_bytes(), t, &wrappers, &mut edits);
-    edits.sort_by_key(|e| std::cmp::Reverse(e.start));
-    let mut out = src.to_string();
+    edits.retain(|e| src[e.start..e.end] != e.text);
+    edits.sort_by_key(|e| (e.start, std::cmp::Reverse(e.end)));
+    let mut outermost: Vec<Edit> = Vec::new();
     for e in edits {
+        if outermost.last().is_none_or(|prev| e.start >= prev.end) {
+            outermost.push(e);
+        }
+    }
+    let mut out = src.to_string();
+    for e in outermost.into_iter().rev() {
         out.replace_range(e.start..e.end, &e.text);
     }
     out
 }
 
-/// Format `src`, asserting idempotence (a second pass is a no-op). Returns None if
-/// the pass is not a fixed point — a bug guard that leaves the file untouched.
+/// Passes after which `format_source` gives up. Each level of nested chains
+/// takes about one pass.
+const MAX_PASSES: usize = 8;
+
+/// Format `src`: repeat `format_pass` until the text stops changing. Returns None
+/// if it still changes after `MAX_PASSES` — a bug guard that leaves the file
+/// untouched.
 pub fn format_source(src: &str, t: &Table) -> Option<String> {
-    let once = format_pass(src, t);
-    (format_pass(&once, t) == once).then_some(once)
+    let mut text = src.to_string();
+    for _ in 0..MAX_PASSES {
+        let next = format_pass(&text, t);
+        if next == text {
+            return Some(text);
+        }
+        text = next;
+    }
+    None
 }

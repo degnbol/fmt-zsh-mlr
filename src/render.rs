@@ -41,19 +41,28 @@ fn apply_combine(globals: &mut Vec<Global>, t: &Table) {
     }
 }
 
+/// Where a chain starts on its line.
+#[derive(Clone, Copy)]
+pub struct Place {
+    /// The on-screen column of the chain's first character.
+    pub col: usize,
+    /// The indentation of the line, in columns.
+    pub indent: usize,
+}
+
 /// Render a chain.
 ///
 /// Args:
 ///     chain: The chain to render.
 ///     head: The words before the global flags, written verbatim: `mlr`, or a
 ///         wrapper name and a separator (`w +`). Not part of the tokens.
-///     base_col: The on-screen column of `head` (its indentation). Sets the width
-///         limit and the hang indent of continuation lines.
+///     place: Where `head` starts. `place.col` sets the width limit of the first
+///         line; continuation lines are indented 4 past `place.indent`.
 ///     t: The mlr table.
 ///
 /// Returns:
 ///     The text, and the tokens it contains.
-pub fn render(chain: &Chain, head: &str, base_col: usize, t: &Table) -> Rendered {
+pub fn render(chain: &Chain, head: &str, place: Place, t: &Table) -> Rendered {
     let mut globals: Vec<Global> = chain
         .globals
         .iter()
@@ -101,10 +110,10 @@ pub fn render(chain: &Chain, head: &str, base_col: usize, t: &Table) -> Rendered
     };
 
     let oneline = format!("{} {}", head, segments.join(" + "));
-    let text = if base_col + oneline.chars().count() <= MAX_WIDTH {
+    let text = if place.col + oneline.chars().count() <= MAX_WIDTH {
         oneline
     } else {
-        let cont = " ".repeat(base_col + 4);
+        let cont = " ".repeat(place.indent + 4);
         let tail = |k: usize| if k + 1 < segments.len() { " + \\" } else { "" };
         // A global flag carrying a value (`--from PATH`, `--ofmt FMT`, `--ifs …`)
         // earns the head its own line — that value is what makes the head long and
@@ -176,17 +185,17 @@ fn normalized_bag(tokens: impl IntoIterator<Item = String>, t: &Table) -> Vec<St
 ///         wrapper name and a separator (`w +`). Not part of the tokens.
 ///     original: The argument tokens of the source, without `head`.
 ///     removed: The tokens that a rewrite pass removed from `chain`.
-///     base_col: The on-screen column of `head` (its indentation).
+///     place: Where `head` starts.
 ///     t: The mlr table.
 pub fn render_guarded(
     chain: &Chain,
     head: &str,
     original: &[Tok],
     removed: &[String],
-    base_col: usize,
+    place: Place,
     t: &Table,
 ) -> Option<String> {
-    let rendered = render(chain, head, base_col, t);
+    let rendered = render(chain, head, place, t);
     let before = normalized_bag(original.iter().map(|tk| tk.text.to_string()), t);
     let after = normalized_bag(rendered.tokens.iter().cloned().chain(removed.iter().cloned()), t);
     (before == after).then_some(rendered.text)
