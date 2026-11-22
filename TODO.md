@@ -42,41 +42,33 @@ dead `cat`, and dead `reorder` before a column-list-imposing terminator (`uniq
 -f/-g`, `template -f`). Strict adjacency only; `eliminate.rs` holds the reorder
 recognizer and pass. Later phases below still pending.
 
-## Deferred: live `reorder` fusion into terminator field-list
+## Shelved: live `reorder` fusion into terminator field-list
 
-Phase 7 only *deletes* a `reorder` whose effect is erased. The dual case is a *live*
-`reorder` immediately **after** a column-list-imposing terminator, folded into that
-terminator's field list:
+The dual of Phase 7: a *live* `reorder` immediately **after** a column-list-imposing
+terminator, folded into that terminator's field list:
 
 ```zsh
-mlr -t uniq -g a,b + reorder -f b,a f.tsv   # ->  mlr -t uniq -g b,a f.tsv
+mlr -t uniq -g a,b + reorder -f b,a f.tsv   # ->  mlr -t --from f.tsv uniq -g b,a
 ```
 
-Safe because the terminator's group/template field set is unchanged (same dedup key,
-same first-appearance row order) — only the emitted column *order* changes, and the
-reorder is what set it.
+Full-cover design in `spec-phase8-reorder-fusion.md`. Shelved: no script in work or
+dotfiles has this shape. Two miscompiles in that spec must be refused first:
 
-Narrow scope to keep the safety argument small:
+- **Duplicate names under `-e`.** `reorder -e` keeps each name's *last* position;
+  `uniq`/`template` keep the *first* (`uniq -g a,b,b + reorder -e -f b,a,b` emits
+  `a b`, `uniq -g b,a,b` emits `b a`). Refuse a reorder list with duplicates.
+- **Expansions in the lists.** `uniq -g $(f),a + reorder -f a,$(f)` would run `$(f)`
+  once fewer; `${x:-a,b}`, `$arr[1,2]`, `{a,b}` split wrongly on `,`. Accept only
+  literal words.
 
-- **Order-only flags only** (`-f` front, `-e` end). Refuse `-b`/`-a` (pivot),
-  `-r` (reverse) until there's a real case.
-- **Permutation must cover exactly the terminator's emitted fields.** Fold =
-  reorder's list, then the terminator's remaining fields in original order
-  (`uniq -g a,b,c + reorder -f c` → `uniq -g c,a,b`). A reorder naming a field the
-  terminator doesn't emit → refuse.
-- **No `count` column involved.** `uniq -c`/`-n` appends `count`, which the `-g`
-  list can't reorder; a reorder touching it → refuse.
+Partial cover (`uniq -g a,b,c + reorder -f c` → `uniq -g c,a,b`) and `count` columns
+need a list string not present in the source, so a further phase.
 
-Two pieces of new machinery:
+## Check: brace expansion in the chain parser
 
-- A permutation engine applying `-f`/`-e` to the terminator's emitted column list,
-  plus the terminator's column-identity (uniq group list ± trailing `count`;
-  template `-f` list).
-- **A guard extension** — the hard part. This *rewrites a value token* (`a,b` →
-  `b,a`), which the `render_guarded` multiset check is built to reject. Needs a
-  position-scoped "these two comma-lists are permutation-equivalent here" credit,
-  and a bug in it is a **miscompile**, not a conservative refuse — so it carries the
-  bulk of the review cost.
+`{a,b}` is parsed as one value token, but zsh expands it to separate words. Check
+whether any shipped rewrite (e.g. Phase 4's trailing file → `--from` on `f{1,2}.tsv`)
+changes meaning.
 
 ## Deferred: `cut`/`having-fields` -> schema-imposing verb
 
@@ -95,43 +87,26 @@ with no regex/complement/order sibling flags — and `None` (refuse) for everyth
 else (`cut -r`, `cut -x`, `cut -o`, `having-fields --any-defined`, comma-in-name,
 repeated `-f`). Plus a table annotation of each terminator's field-reading flags.
 
-## Deferred: pipe `|` -> `+` collapse (and conversion-`cat`)
+## Phase 9 (spec'd): pipe `|` -> `+` collapse (and conversion-`cat`)
 
-`mlr A | mlr B`  ->  `mlr <merged-globals> A + B`. A big win, but needs a
-globals-by-direction model the tool lacks — the **foundation** of this phase, not an
-afterthought. Classify each global flag:
-
-| Category | Examples | Role in merge |
-|---|---|---|
-| input-format | `--icsv`, `--itsv`, `--hi` | merged call takes A's |
-| output-format | `--ocsv`, `--otsv`, `--ho` | merged call takes B's |
-| shortcut (i+o) | `-c`/`-t`/`-j`, `--c2t` | decompose to (in,out), recompose |
-| output-number | `--ofmt`, `--ofmtf`, `--ofmte` | rides output side |
-| input-source | `--from`, `--mfrom`, bare files | A's source |
-
-Tag directions in the generated table (`mlr-table.json.py`) so they survive mlr
-version bumps.
-
-Merge: input-format <- A, output-format <- B, drop the vanished intermediate,
-recompose. Preconditions:
-
-- **No seam check needed.** `A.output-format == B.input-format` is guaranteed for
-  correct input (a mismatch is B misparsing A's bytes = malformed, not owed). B
-  carrying its own input-source isn't the recognised shape, so it falls out for
-  free — no guard for broken calls.
-- **Refuse if A carries `--ofmt`/`--ofmtf`/`--ofmte`.** Verified hazard: these
-  truncate at the seam the collapsed chain doesn't have, so a downstream computation
-  diverges (`--ofmt '%.0f'` over `1.4,1.4` then `stats1 sum`: pipe=2, plus=3).
-  Default formatting round-trips (Go `%v` is shortest-exact), so this is the only
-  value-hazard refusal.
-- `join` and other `-f`-file verbs need per-verb vetting before enabling.
-
-Conversion-`cat` needs no separate machinery — it is dead-`cat` (Phase 6) composed
-with this collapse:
-
-```zsh
-mlr --c2t --from f.csv cat | mlr -t uniq -a   # ->  mlr --c2t --from f.csv uniq -a
-```
+`mlr A | mlr B`  ->  `mlr <merged-globals> A + B`. Design resolved in
+`spec-phase9-pipe-collapse.md` (adversarially reviewed against live mlr). The
+seam is a *computation* (header handling, type re-inference, auto-flatten,
+auto-unflatten) and not every format is value-lossless across it — an earlier
+draft's "no seam check needed / `--ofmt` is the only value hazard" claim was
+disproven by behavioral probes (legit `--ho`|`--hi` seams; DSL strings like
+`"1"` re-inferring as int; maps (un)flattening at the seam; `stats1` floats
+like 2.0 round-tripping to int; dkvp seams splitting comma values; nidx seams
+renaming fields positionally). Safety model: side-tagged global **atoms** with
+seam classes (lossless / equality-with-A-input / never; merge keeps A·in +
+B·out; `--ofmt`-on-A refusal falls out), a **seam-transparent A-verb allowlist**
+(verbatim text, created ints, non-numeric strings only; name-minting verbs
+excluded under equality-class seams), a broad **B-verb allowlist** (all but
+`join`, whose `-f` side file is parsed with the dropped input atoms, and
+unvetted `seqgen`), and an accumulator sweep whose partial folds are
+one-pass-stable. Contract is conditional on no/seam-inert mlrrc (a tier phase 5
+already carries implicitly). Conversion-`cat` is dead-`cat` (Phase 6) composed
+with this collapse — no separate machinery.
 
 ## Dropped: `reorder` -> `template` file-normalisation
 
