@@ -30,7 +30,7 @@ pinned in `grammar/REVISION`.
 at compile time. Regenerate it with `./mlr-table.json.py` after an mlr version
 bump. `./test.sh` checks that it is current. Dependencies of both scripts:
 
-- `mlr` on PATH.
+- `mlr` and `python3` on PATH.
 - [completion_zsh_miller](https://github.com/degnbol/completion_zsh_miller): the
   generator reads its `data/` dir from `$MLR_COMPLETION_DATA`, default
   `${XDG_CONFIG_HOME:-~/.config}/miller/completion/data`.
