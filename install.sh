@@ -7,7 +7,7 @@ set -euo pipefail
 cd ${0:A:h}
 
 # Vendor the tree-sitter-zsh C source (gitignored, ~34 MB); no-op when already
-# at nvim's parser revision.
+# at the pinned grammar/REVISION.
 ./grammar/fetch.sh
 
 # Install a copy, not a symlink into target/, because target/ can be deleted.
